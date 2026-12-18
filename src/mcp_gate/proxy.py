@@ -9,7 +9,6 @@ downstream calls and the confirmation, so the order is easy to read and to test.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 import mcp_types as types
@@ -312,9 +311,6 @@ class GateProxy:
 
 
 # --------------------------------------------------------------------------- MCP wiring
-
-HandlerType = Callable[..., Awaitable[Any]]
-
 
 class ClientDownstream:
     """Adapts an SDK `Client` to the small `Downstream` interface."""

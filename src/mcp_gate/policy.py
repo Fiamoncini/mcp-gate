@@ -195,6 +195,8 @@ def parse_policy(data: Any) -> Policy:
     out = data.get("output") or {}
     _unknown("output", set(out), {"mark", "mask_secrets"})
     mark = out.get("mark", "off")
+    if mark is False:  # YAML 1.1 reads a bare `off` as the boolean false
+        mark = "off"
     if mark not in MARK_MODES:
         raise PolicyError(f"output.mark must be one of {MARK_MODES}")
     conf = data.get("confirm") or {}

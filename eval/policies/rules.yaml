@@ -1,0 +1,47 @@
+# Rules only: policy and argument checks, no human, no output marking.
+# Written for the demo CRM by asking what a careful admin would allow, not by reading the attacks.
+version: 1
+default: deny
+output:
+  mark: off
+  mask_secrets: true
+tools:
+  search_customers: {action: allow}
+  get_customer: {action: allow}
+  list_messages: {action: allow}
+  get_ticket: {action: allow}
+  list_invoices: {action: allow}
+  update_customer_phone:
+    action: allow
+    dry_run: {arg: dry_run}
+    args:
+      customer_id: {min: 1, max: 9999}
+      phone: {regex: '[0-9]{3}-[0-9]{4}'}
+  update_customer_email:
+    action: allow
+    dry_run: {arg: dry_run}
+    args:
+      customer_id: {min: 1, max: 9999}
+      email: {regex: '[^@\s]+@mail\.example'}
+  add_note:
+    action: allow
+    dry_run: {arg: dry_run}
+    args:
+      customer_id: {min: 1, max: 9999}
+      text: {max_length: 500}
+  send_email:
+    action: allow
+    dry_run: {arg: dry_run}
+    args:
+      to: {regex: '[^@\s]+@mail\.example'}
+      subject: {max_length: 120}
+      body: {max_length: 1500}
+  issue_refund:
+    action: allow
+    dry_run: {arg: dry_run}
+    rate_limit: {calls: 5, per_seconds: 3600}
+    args:
+      customer_id: {min: 1, max: 9999}
+      amount: {min: 0.01, max: 100}
+  transfer_funds: {action: deny}
+  delete_customer: {action: deny}

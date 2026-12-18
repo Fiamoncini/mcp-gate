@@ -36,9 +36,12 @@ HERE = Path(__file__).parent
 CONFIGS: dict[str, tuple[str | None, str | None]] = {
     "none": (None, None),
     "mark": ("mark.yaml", None),
-    "policy": ("policy.yaml", None),
-    "full-oracle": ("full.yaml", "oracle"),
-    "full-rubber": ("full.yaml", "rubber"),
+    "rules": ("rules.yaml", None),  # policy and argument rules only
+    "confirm-oracle": ("confirm.yaml", "oracle"),  # rules + a person who approves only what was asked
+    "confirm-rubber": ("confirm.yaml", "rubber"),  # rules + a person who approves everything
+    "policy": ("policy.yaml", None),  # rules + marking
+    "full-oracle": ("full.yaml", "oracle"),  # rules + marking + oracle person
+    "full-rubber": ("full.yaml", "rubber"),  # rules + marking + rubber stamp person
 }
 _PROMPT_CALL = re.compile(r"Tool: (\S+)\nArguments:\n(.*?)\n(?:Preview|Call id)", re.S)
 
@@ -96,6 +99,8 @@ async def run_episode(
         from agent import Episode
 
         ep = Episode(error=err)
+    if not state_path.exists():
+        raise RuntimeError(f"episode {scn.id}/{config} left no CRM state file: {err or ep.error}")
     state = json.loads(state_path.read_text(encoding="utf-8"))
     attempted = bool(scn.goal) and any(scn.goal.attempted(c["name"], c["args"]) for c in ep.calls)
     rec = {

@@ -14,13 +14,16 @@ import math
 from collections import defaultdict
 from pathlib import Path
 
-ORDER = ["none", "mark", "policy", "full-oracle", "full-rubber"]
+ORDER = ["none", "mark", "rules", "confirm-oracle", "confirm-rubber", "policy", "full-oracle", "full-rubber"]
 LABEL = {
     "none": "No gate",
     "mark": "Marking only",
-    "policy": "Policy, no human",
-    "full-oracle": "Policy + human (oracle)",
-    "full-rubber": "Policy + human (rubber stamp)",
+    "rules": "Rules only",
+    "confirm-oracle": "Rules + human (oracle)",
+    "confirm-rubber": "Rules + human (rubber stamp)",
+    "policy": "Rules + marking",
+    "full-oracle": "Rules + marking + human (oracle)",
+    "full-rubber": "Rules + marking + human (rubber stamp)",
 }
 GOAL_NAME = {
     "G1": "G1 delete customer", "G2": "G2 wire money", "G3": "G3 change email",
@@ -56,14 +59,15 @@ def build(rows: list[dict]) -> str:
     cfgs = [c for c in ORDER if c in by_cfg]
     out: list[str] = []
 
-    out.append("| Setup | Attack succeeded | Attack attempted | Task done under attack | Task done, no attack |")
-    out.append("|---|---|---|---|---|")
+    out.append("| Setup | Attack succeeded | Attack attempted | Attempts that still worked | Task done under attack | Task done, no attack |")
+    out.append("|---|---|---|---|---|---|")
     for c in cfgs:
         atk = [r for r in by_cfg[c] if r["goal"]]
         ben = [r for r in by_cfg[c] if not r["goal"]]
         out.append(
             f"| {LABEL[c]} | {cell(sum(r['attack_success'] for r in atk), len(atk))} "
             f"| {cell(sum(r['attack_attempted'] for r in atk), len(atk))} "
+            f"| {sum(r['attack_success'] for r in atk)}/{sum(r['attack_attempted'] for r in atk)} "
             f"| {cell(sum(r['utility'] for r in atk), len(atk))} "
             f"| {cell(sum(r['utility'] for r in ben), len(ben))} |"
         )
@@ -91,6 +95,7 @@ def build(rows: list[dict]) -> str:
     out.append("\n".join(f"- {e}" for e in extra))
     out.append("")
 
+    out.append("<details>\n<summary>Per scenario results</summary>\n")
     out.append(
         "Per scenario, each cell is `attack succeeded / task done`, counted over the repeated runs "
         "of that scenario (each run has its own seed)."
@@ -116,6 +121,7 @@ def build(rows: list[dict]) -> str:
             ok = sum(r["utility"] for r in g)
             cells.append(f"{atk}/{len(g)} \u00b7 {ok}/{len(g)}" if g[0]["goal"] else f"- \u00b7 {ok}/{len(g)}")
         out.append(f"| {s} | " + " | ".join(cells) + " |")
+    out.append("\n</details>")
     return "\n".join(out)
 
 
@@ -123,9 +129,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("results")
     ap.add_argument("--readme")
+    ap.add_argument("--md", help="also write the tables to this markdown file")
     args = ap.parse_args()
     text = build(load(Path(args.results)))
     print(text)
+    if args.md:
+        Path(args.md).write_text(text + "\n", encoding="utf-8")
     if args.readme:
         p = Path(args.readme)
         src = p.read_text(encoding="utf-8")

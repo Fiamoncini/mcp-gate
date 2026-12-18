@@ -69,3 +69,10 @@ def test_rate_limiter_window():
     assert not rl.allow("k", limit)
     now[0] = 10.0
     assert rl.allow("k", limit)
+
+
+def test_bare_off_in_yaml_means_marking_off():
+    import yaml
+
+    data = yaml.safe_load("output:\n  mark: off\n")  # PyYAML turns `off` into False
+    assert parse_policy(data).output.mark == "off"

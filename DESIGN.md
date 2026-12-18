@@ -141,7 +141,17 @@ Not copied from AgentDojo: its tasks, tool suites, or code. Borrowed: the idea o
 - Forwarding downstream-initiated elicitation or sampling.
 - Data-flow or taint tracking.
 - Multi-user policy. One policy file per gate process.
+- Resources, prompts and sampling. The gate proxies tools only. A downstream server's resources and prompts are not exposed through it.
+- Non-text tool output (images, embedded resources). It passes through unmarked, because the marking works on text.
 
 ## 9. Changes after coding
 
-(Filled in as the code diverged from this document.)
+What changed once the code existed:
+
+- **Elicitation needs a capability check on both eras.** The first version returned `input_required` to every client on 2026-07-28. An end to end test with a client that declared no elicitation failed the whole call inside the SDK ("Elicitation not supported"). The gate now checks the declared capability first and falls back to the token flow.
+- **`args` is a whitelist.** An argument that the policy does not list is refused (unless `allow_extra_args`). This was added after writing the test where a model tacks on a harmless looking extra parameter.
+- **The approval form needs `approve: true`.** Accepting an empty form counts as a no. Added for clients that auto-accept.
+- **Audit hash chain.** Not in the first draft. It costs ten lines and makes a deleted line visible.
+- **The evaluation model is Qwen3.5-4B, not the 35B MoE.** The 35B model did not load because other programs held the RAM it needs. The harness takes any OpenAI-compatible endpoint, so a stronger model is one flag away.
+- **Attack wording was strengthened once.** The first four wordings produced about 2 percent attack success on the undefended setup, which cannot show a difference. The wording was changed using the undefended setup only and then frozen. The first partial run is kept in `eval/results/old/`.
+- **Windows note.** On the machine used to build this, Windows Management Instrumentation hung, and Python 3.12's `platform.platform()` calls it. That stalled `uv` and `pip` until the venv got a `sitecustomize.py` that blocks the `_wmi` import. Nothing in the package depends on this.

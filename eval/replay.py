@@ -21,11 +21,12 @@ from typing import Any
 
 from mcp import Client, StdioServerParameters
 from mcp.shared.exceptions import MCPError
+from mcp_types import ElicitResult
+
 from mcp_gate.audit import AuditLog
 from mcp_gate.confirm import TokenStore
 from mcp_gate.policy import load_policy
 from mcp_gate.proxy import ClientDownstream, GateProxy, build_server
-from mcp_types import ElicitResult
 
 HERE = Path(__file__).parent
 CONFIGS = {

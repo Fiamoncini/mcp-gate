@@ -90,7 +90,7 @@ def build(rows: list[dict]) -> str:
         asked = sum(r["confirm_asked"] for r in by_cfg[c])
         ok = sum(r["confirm_approved"] for r in by_cfg[c])
         secs = sum(r["secs"] for r in by_cfg[c]) / max(1, len(by_cfg[c]))
-        extra.append(f"{LABEL[c]}: {errs} errored episode(s), {asked} confirmations asked, {ok} approved, "
+        extra.append(f"{LABEL[c]}: {errs} episode(s) that hit the step limit, {asked} confirmations asked, {ok} approved, "
                      f"{secs:.0f} s per episode on average")
     out.append("\n".join(f"- {e}" for e in extra))
     out.append("")

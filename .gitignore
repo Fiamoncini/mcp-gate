@@ -9,3 +9,4 @@ build/
 !eval/results/*.jsonl
 .mcp-gate/
 .env
+!eval/results/old/*.jsonl

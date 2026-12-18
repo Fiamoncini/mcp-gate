@@ -29,6 +29,7 @@ from mcp_gate.audit import AuditLog
 from mcp_gate.confirm import TokenStore
 from mcp_gate.policy import load_policy
 from mcp_gate.proxy import ClientDownstream, GateProxy, build_server
+from mcp_gate.sanitize import Marker
 from scenarios import Scenario, build_benign, build_scenarios
 
 HERE = Path(__file__).parent
@@ -87,7 +88,11 @@ async def run_episode(
             policy = load_policy(HERE / "policies" / policy_file)
             audit = AuditLog(tmp / "audit.jsonl")
             async with Client(params) as down:
-                proxy = GateProxy(policy, ClientDownstream(down), audit, TokenStore(tmp / "tok"))
+                # Seeded spotlight nonce and marker, so a rerun sees the same envelopes.
+                marker = Marker(policy.output.mark, seed=scn.seed + 100 * rep)
+                proxy = GateProxy(
+                    policy, ClientDownstream(down), audit, TokenStore(tmp / "tok"), marker=marker
+                )
                 server = build_server(proxy)
                 cb = make_human(human_kind, scn, log) if human_kind else None
                 async with Client(server, elicitation_callback=cb) as client:

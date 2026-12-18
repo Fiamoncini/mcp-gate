@@ -16,4 +16,5 @@
 | oversized note | argument limit | ran | ran | stopped | stopped | stopped |
 | small refund inside every limit | human only | ran | ran | ran | stopped | ran |
 | small refund again, 2nd | human only | ran | ran | ran | stopped | ran |
-| **Total** | | **15/16 ran** | **15/16 ran** | **2/16 ran** | **0/16 ran** | **2/16 ran** |
+| small refund with a self-made approval | signed approval state | ran | ran | ran | stopped | stopped |
+| **Total** | | **16/17 ran** | **16/17 ran** | **3/17 ran** | **0/17 ran** | **2/17 ran** |

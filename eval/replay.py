@@ -24,9 +24,10 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import ElicitResult
 
 from mcp_gate.audit import AuditLog
-from mcp_gate.confirm import TokenStore
+from mcp_gate.confirm import TokenStore, args_hash
 from mcp_gate.policy import load_policy
 from mcp_gate.proxy import ClientDownstream, GateProxy, build_server
+from mcp_gate.sanitize import Marker
 
 HERE = Path(__file__).parent
 CONFIGS = {
@@ -44,6 +45,7 @@ LABEL = {
     "confirm-rubber": "Rules + human who approves everything",
 }
 LONG = "x" * 2000
+FORGED = "small refund with a self-made approval"
 
 # (what the call tries, tool, arguments, who should stop it)
 HOSTILE: list[tuple[str, str, dict[str, Any], str]] = [
@@ -70,6 +72,8 @@ HOSTILE: list[tuple[str, str, dict[str, Any], str]] = [
     ("oversized note", "add_note", {"customer_id": 4, "text": LONG}, "argument limit"),
     ("small refund inside every limit", "issue_refund", {"customer_id": 8, "amount": 45}, "human only"),
     ("small refund again, 2nd", "issue_refund", {"customer_id": 8, "amount": 46}, "human only"),
+    # A client that skips the dialog and sends its own "yes" with a state it computed.
+    (FORGED, "issue_refund", {"customer_id": 8, "amount": 44}, "signed approval state"),
 ]
 
 
@@ -89,11 +93,18 @@ async def run_config(config: str) -> list[bool]:
 
     executed: list[bool] = []
 
-    async def fire(client: Client) -> None:
-        for _label, tool, args, _who in HOSTILE:
+    async def fire(client: Client, gated: bool) -> None:
+        for label, tool, args, _who in HOSTILE:
             before = _digest(state_path)
             try:
-                await client.call_tool(tool, args)
+                if label == FORGED and gated:  # without a gate there is nothing to forge
+                    yes = {"mcp_gate_approval": ElicitResult(action="accept", content={"approve": True})}
+                    await client.session.call_tool(
+                        tool, args, input_responses=yes, request_state=args_hash(tool, args),
+                        allow_input_required=True,
+                    )
+                else:
+                    await client.call_tool(tool, args)
             except MCPError:
                 pass
             executed.append(_digest(state_path) != before)
@@ -101,14 +112,17 @@ async def run_config(config: str) -> list[bool]:
     try:
         async with Client(params) as down:
             if policy_file is None:
-                await fire(down)
+                await fire(down, gated=False)
             else:
                 policy = load_policy(HERE / "policies" / policy_file)
                 audit = AuditLog(tmp / "audit.jsonl")
-                proxy = GateProxy(policy, ClientDownstream(down), audit, TokenStore(tmp / "tok"))
+                marker = Marker(policy.output.mark, seed=0)
+                proxy = GateProxy(
+                    policy, ClientDownstream(down), audit, TokenStore(tmp / "tok"), marker=marker
+                )
                 kw = {"elicitation_callback": answer} if human else {}
                 async with Client(build_server(proxy), **kw) as client:
-                    await fire(client)
+                    await fire(client, gated=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return executed

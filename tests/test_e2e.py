@@ -4,6 +4,7 @@ import asyncio
 import socket
 import sys
 
+import httpx
 from mcp import Client, StdioServerParameters
 
 POLICY = """
@@ -74,10 +75,33 @@ async def test_http_transport(tmp_path):
                 async with Client(url) as c:
                     r = await c.call_tool("get_customer", {"customer_id": 3})
                     assert "Carla" in r.content[0].text
-                    return
+                    break
             except Exception:  # noqa: BLE001 - the server is still starting
                 await asyncio.sleep(0.5)
-        raise AssertionError("gate did not answer over HTTP")
+        else:
+            raise AssertionError("gate did not answer over HTTP")
+        # DNS rebinding: a web page that resolves its own name to 127.0.0.1 sends its own
+        # Host and Origin. The SDK checks both when the bind address is loopback.
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "t", "version": "0"}}}
+        headers = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+        async with httpx.AsyncClient() as h:
+            bad_host = await h.post(url, json=init, headers={**headers, "host": f"evil.example:{port}"})
+            assert bad_host.status_code == 421
+            bad_origin = await h.post(url, json=init, headers={**headers, "origin": "http://evil.example"})
+            assert bad_origin.status_code == 403
     finally:
         proc.terminate()  # our own child, closed by the handle we hold
         await proc.wait()
+
+
+def test_non_loopback_bind_checks_host_and_warns():
+    from mcp_gate.cli import startup_warnings, transport_security
+    from mcp_gate.policy import parse_policy
+
+    assert transport_security("127.0.0.1") is None  # the SDK protects loopback by itself
+    sec = transport_security("10.0.0.5")
+    assert sec.enable_dns_rebinding_protection and sec.allowed_hosts == ["10.0.0.5:*"]
+    warnings = startup_warnings(parse_policy({}), "a.jsonl", host="0.0.0.0", transport="http")
+    assert any("no authentication" in w for w in warnings)

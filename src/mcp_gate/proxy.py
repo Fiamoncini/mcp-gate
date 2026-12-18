@@ -68,13 +68,14 @@ class GateProxy:
         audit: AuditLog,
         store: TokenStore | None = None,
         limiter: RateLimiter | None = None,
+        marker: Marker | None = None,
     ) -> None:
         self.policy = policy
         self.down = downstream
         self.audit = audit
         self.store = store
         self.limiter = limiter or RateLimiter()
-        self.marker = Marker(policy.output.mark)
+        self.marker = marker or Marker(policy.output.mark)  # a seeded marker is for the eval only
         self.approvals = MrtrApprovals(policy.confirm_ttl_seconds, policy.confirm_max_pending)
         self._dry_run_problem: dict[str, str | None] = {}
 

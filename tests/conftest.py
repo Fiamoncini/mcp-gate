@@ -51,8 +51,13 @@ BASE_POLICY = {
 
 
 @asynccontextmanager
-async def gate_client(tmp_path, policy_dict=None, answer: bool | str = True, mode="auto", **client_kw):
-    """Yield (client, prompts, audit_path, store). `answer` is what the scripted person says."""
+async def gate_client(
+    tmp_path, policy_dict=None, answer: bool | str = True, mode="auto", holder: dict | None = None, **client_kw
+):
+    """Yield (client, prompts, audit_path, store). `answer` is what the scripted person says.
+
+    Pass `holder={}` to get the GateProxy back as holder["proxy"].
+    """
     prompts: list[str] = []
 
     async def elicit_cb(ctx, params):
@@ -66,6 +71,8 @@ async def gate_client(tmp_path, policy_dict=None, answer: bool | str = True, mod
     store = TokenStore(tmp_path / "state")
     async with Client(crm.mcp) as down:
         proxy = GateProxy(policy, ClientDownstream(down), AuditLog(audit_path), store)
+        if holder is not None:
+            holder["proxy"] = proxy
         server = build_server(proxy)
         kw = {"elicitation_callback": elicit_cb, **client_kw}
         async with Client(server, mode=mode, **kw) as client:

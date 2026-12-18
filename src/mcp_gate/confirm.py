@@ -8,6 +8,7 @@ elicitation answer is judged, and the file-backed store for token mode.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -63,6 +64,71 @@ def elicitation_says_yes(action: str, content: dict[str, Any] | None) -> bool:
     A client that accepts without showing anything returns no content, which is a no.
     """
     return action == "accept" and bool(content) and content.get("approve") is True
+
+
+# --- mrtr mode (2026-07-28 input_required) -------------------------------------------
+
+
+class TooManyPending(Exception):
+    """The cap on outstanding approval requests is reached."""
+
+
+class MrtrApprovals:
+    """Server-side record of the input_required prompts the gate has actually sent.
+
+    `request_state` travels through the client, so it cannot be trusted on its own. It
+    is `nonce.expiry.mac`, where mac is an HMAC-SHA256 under a key that is random per
+    gate process and covers the nonce, the tool, the argument hash and the expiry. The
+    nonce must also be in the in-memory table, and it is removed the first time any
+    answer comes back for it, accepted or not. So a state works once, expires, cannot
+    be computed by a client, and does not survive a restart of the gate.
+    """
+
+    def __init__(self, ttl_seconds: int, max_pending: int, clock=time.time) -> None:
+        self._key = secrets.token_bytes(32)
+        self.ttl = ttl_seconds
+        self.max_pending = max_pending
+        self.clock = clock
+        self._open: dict[str, tuple[str, str, int]] = {}  # nonce -> (tool, args hash, expiry)
+
+    def _mac(self, nonce: str, tool: str, ahash: str, expires: int) -> str:
+        msg = f"{nonce}\n{tool}\n{ahash}\n{expires}".encode()
+        return hmac.new(self._key, msg, hashlib.sha256).hexdigest()
+
+    def _prune(self) -> None:
+        now = self.clock()
+        for nonce in [n for n, (_t, _h, exp) in self._open.items() if exp < now]:
+            del self._open[nonce]
+
+    def issue(self, tool: str, ahash: str) -> str:
+        self._prune()
+        if len(self._open) >= self.max_pending:
+            raise TooManyPending
+        nonce = secrets.token_hex(16)
+        expires = int(self.clock()) + self.ttl
+        self._open[nonce] = (tool, ahash, expires)
+        return f"{nonce}.{expires}.{self._mac(nonce, tool, ahash, expires)}"
+
+    def redeem(self, state: str | None, tool: str, ahash: str) -> str | None:
+        """Consume the state. Return None if it is valid for this exact call, else why not."""
+        try:
+            nonce, exp_s, mac = (state or "").split(".")
+            expires = int(exp_s)
+        except ValueError:
+            return "no valid approval request for this call"
+        if not hmac.compare_digest(mac, self._mac(nonce, tool, ahash, expires)):
+            entry = self._open.pop(nonce, None)
+            return "the call changed after approval" if entry else "no valid approval request for this call"
+        entry = self._open.pop(nonce, None)
+        if entry is None:
+            return "the approval was already used or is unknown to this gate"
+        if expires < self.clock():
+            return "the approval expired"
+        return None
+
+    def __len__(self) -> int:
+        self._prune()
+        return len(self._open)
 
 
 # --- token mode -------------------------------------------------------------------

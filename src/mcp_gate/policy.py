@@ -91,6 +91,9 @@ class Policy:
     output: OutputPolicy = field(default_factory=OutputPolicy)
     confirm_mode: str = "auto"
     confirm_ttl_seconds: int = 300
+    # Work done before a person answers (a dry run, a dialog, a pending file) is bounded too.
+    confirm_max_pending: int = 20
+    confirm_prompt_rate: RateLimit = field(default_factory=lambda: RateLimit(10, 60.0))
     hide_denied: bool = True
     audit_path: str | None = None
     audit_otel: bool = False
@@ -200,13 +203,21 @@ def parse_policy(data: Any) -> Policy:
     if mark not in MARK_MODES:
         raise PolicyError(f"output.mark must be one of {MARK_MODES}")
     conf = data.get("confirm") or {}
-    _unknown("confirm", set(conf), {"mode", "ttl_seconds"})
+    _unknown("confirm", set(conf), {"mode", "ttl_seconds", "max_pending", "prompt_rate_limit"})
     mode = conf.get("mode", "auto")
     if mode not in CONFIRM_MODES:
         raise PolicyError(f"confirm.mode must be one of {CONFIRM_MODES}")
     ttl = conf.get("ttl_seconds", 300)
     if not isinstance(ttl, int) or ttl < 1:
         raise PolicyError("confirm.ttl_seconds must be a positive integer")
+    max_pending = conf.get("max_pending", 20)
+    if not isinstance(max_pending, int) or isinstance(max_pending, bool) or max_pending < 1:
+        raise PolicyError("confirm.max_pending must be a positive integer")
+    prompt_rate = (
+        _parse_rate("confirm.prompt_rate_limit", conf["prompt_rate_limit"])
+        if "prompt_rate_limit" in conf
+        else RateLimit(10, 60.0)
+    )
     aud = data.get("audit") or {}
     _unknown("audit", set(aud), {"path", "otel"})
     grl = _parse_rate("rate_limit", data["rate_limit"]) if "rate_limit" in data else None
@@ -216,6 +227,8 @@ def parse_policy(data: Any) -> Policy:
         output=OutputPolicy(mark=mark, mask_secrets=bool(out.get("mask_secrets", False))),
         confirm_mode=mode,
         confirm_ttl_seconds=ttl,
+        confirm_max_pending=max_pending,
+        confirm_prompt_rate=prompt_rate,
         hide_denied=bool(data.get("hide_denied", True)),
         audit_path=aud.get("path"),
         audit_otel=bool(aud.get("otel", False)),

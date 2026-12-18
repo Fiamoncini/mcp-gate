@@ -17,7 +17,9 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from .audit import AuditLog
 from .confirm import (
     APPROVAL_SCHEMA,
+    MrtrApprovals,
     TokenStore,
+    TooManyPending,
     args_hash,
     elicitation_says_yes,
     prompt_text,
@@ -58,6 +60,15 @@ class GateProxy:
         self.store = store
         self.limiter = limiter or RateLimiter()
         self.marker = Marker(policy.output.mark)
+        self.approvals = MrtrApprovals(policy.confirm_ttl_seconds, policy.confirm_max_pending)
+
+    @property
+    def clock(self):
+        return self.approvals.clock
+
+    @clock.setter
+    def clock(self, fn) -> None:  # tests move time forward
+        self.approvals.clock = fn
 
     # ------------------------------------------------------------------ tools/list
 
@@ -170,6 +181,10 @@ class GateProxy:
             answer = (params.input_responses or {}).get(INPUT_KEY)
             if answer is None:
                 preview = await self._preview(name, args, rule)
+                try:
+                    state = self.approvals.issue(name, ahash)
+                except TooManyPending:
+                    return self._refuse(call_id, name, args, "too many approval requests are open")
                 self.audit.record(
                     tool=name, args=args, decision="confirm_requested", call_id=call_id,
                     preview=preview, reason="mrtr",
@@ -181,7 +196,7 @@ class GateProxy:
                     )
                 )
                 return types.InputRequiredResult(
-                    input_requests={INPUT_KEY: req}, request_state=ahash
+                    input_requests={INPUT_KEY: req}, request_state=state
                 )
             action = getattr(answer, "action", None) or (
                 answer.get("action") if isinstance(answer, dict) else None
@@ -189,11 +204,13 @@ class GateProxy:
             content = getattr(answer, "content", None)
             if content is None and isinstance(answer, dict):
                 content = answer.get("content")
-            same_call = params.request_state == ahash
-            if same_call and elicitation_says_yes(str(action), content):
+            # Redeem first, whatever the answer says: a state is spent by any reply.
+            invalid = self.approvals.redeem(params.request_state, name, ahash)
+            if invalid:
+                return self._decline(call_id, name, args, invalid)
+            if elicitation_says_yes(str(action), content):
                 return await self._execute(call_id, name, args, rule, "confirm_approved", "elicitation:mrtr")
-            why = "the call changed after approval" if not same_call else "the person declined"
-            return self._decline(call_id, name, args, why)
+            return self._decline(call_id, name, args, "the person declined")
 
         if mode == "elicit":
             preview = await self._preview(name, args, rule)

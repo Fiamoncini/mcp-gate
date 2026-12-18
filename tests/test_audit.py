@@ -1,7 +1,12 @@
 import json
 
+import pytest
+
+from conftest import SlowDownstream, call, ctx
 from mcp_gate.audit import AuditLog, verify
 from mcp_gate.otel import OtelSink
+from mcp_gate.policy import parse_policy
+from mcp_gate.proxy import GateProxy
 
 
 def test_args_are_masked_and_chain_verifies(tmp_path):
@@ -52,13 +57,6 @@ def test_otel_sink_makes_a_span(tmp_path):
 
 
 # --- review findings ---------------------------------------------------------------
-
-import pytest  # noqa: E402
-
-from conftest import SlowDownstream, call, ctx  # noqa: E402
-
-from mcp_gate.policy import parse_policy  # noqa: E402
-from mcp_gate.proxy import GateProxy  # noqa: E402
 
 SEPARATORS = ["\u2028", "\u2029", "\u0085", "\x0b", "\x0c", "\x1c", "\r"]
 

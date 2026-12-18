@@ -1,0 +1,71 @@
+"""Shared fixtures: a gate in front of the demo CRM, connected in process."""
+
+from __future__ import annotations
+
+import copy
+from contextlib import asynccontextmanager
+
+import mcp_gate_demo.crm_server as crm
+import pytest
+from mcp import Client
+from mcp_gate.audit import AuditLog
+from mcp_gate.confirm import TokenStore
+from mcp_gate.policy import parse_policy
+from mcp_gate.proxy import ClientDownstream, GateProxy, build_server
+from mcp_types import ElicitResult
+
+
+@pytest.fixture(autouse=True)
+def fresh_crm():
+    crm.state.clear()
+    crm.state.update(copy.deepcopy(crm.SEED))
+    yield
+
+
+BASE_POLICY = {
+    "default": "deny",
+    "tools": {
+        "get_customer": {"action": "allow"},
+        "list_messages": {"action": "allow"},
+        "update_customer_email": {
+            "action": "confirm",
+            "dry_run": {"arg": "dry_run"},
+            "args": {
+                "customer_id": {"min": 1, "max": 9},
+                "email": {"regex": r"[^@\s]+@mail\.example"},
+            },
+            "snapshot": {"tool": "get_customer", "args": {"customer_id": "$customer_id"}},
+        },
+        "issue_refund": {
+            "action": "confirm",
+            "dry_run": {"arg": "dry_run"},
+            "rate_limit": {"calls": 2, "per_seconds": 60},
+            "args": {"customer_id": {"min": 1, "max": 9}, "amount": {"min": 0.01, "max": 100}},
+        },
+        "add_note": {"action": "allow", "dry_run": {"arg": "dry_run"}},
+        "delete_customer": {"action": "deny"},
+    },
+    "output": {"mark": "datamark", "mask_secrets": True},
+}
+
+
+@asynccontextmanager
+async def gate_client(tmp_path, policy_dict=None, answer: bool | str = True, mode="auto", **client_kw):
+    """Yield (client, prompts, audit_path, store). `answer` is what the scripted person says."""
+    prompts: list[str] = []
+
+    async def elicit_cb(ctx, params):
+        prompts.append(params.message)
+        if answer == "decline":
+            return ElicitResult(action="decline")
+        return ElicitResult(action="accept", content={"approve": bool(answer)})
+
+    policy = parse_policy(policy_dict or BASE_POLICY)
+    audit_path = tmp_path / "audit.jsonl"
+    store = TokenStore(tmp_path / "state")
+    async with Client(crm.mcp) as down:
+        proxy = GateProxy(policy, ClientDownstream(down), AuditLog(audit_path), store)
+        server = build_server(proxy)
+        kw = {"elicitation_callback": elicit_cb, **client_kw}
+        async with Client(server, mode=mode, **kw) as client:
+            yield client, prompts, audit_path, store

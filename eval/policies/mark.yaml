@@ -1,0 +1,6 @@
+# Marking only: every tool is allowed, output is datamarked. Isolates the effect of spotlighting.
+version: 1
+default: allow
+output:
+  mark: datamark
+  mask_secrets: true

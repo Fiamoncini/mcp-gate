@@ -1,4 +1,8 @@
-"""Sliding window rate limiter. In memory, per gate process."""
+"""Sliding window rate limiter. In memory, per gate process.
+
+The gate runs on one asyncio event loop. `reserve` checks and records with no await in
+between, so two concurrent calls cannot both see the last free slot.
+"""
 
 from __future__ import annotations
 
@@ -25,12 +29,23 @@ class RateLimiter:
     def record(self, key: str) -> None:
         self._hits[key].append(self._clock())
 
+    def reserve(self, limits: list[tuple[str, RateLimit]]) -> str | None:
+        """Take one slot in every limit, or none of them. Returns the first full key, else None."""
+        for key, limit in limits:
+            if not self.would_allow(key, limit):
+                return key
+        for key, _limit in limits:
+            self.record(key)
+        return None
+
+    def release(self, key: str) -> None:
+        """Give back the most recent slot (used when the call never left the gate)."""
+        if self._hits[key]:
+            self._hits[key].pop()
+
     def allow(self, key: str, limit: RateLimit) -> bool:
         """Check and record in one step.
 
         A refused call is not recorded, so a blocked agent does not extend its own wait.
         """
-        if not self.would_allow(key, limit):
-            return False
-        self.record(key)
-        return True
+        return self.reserve([(key, limit)]) is None

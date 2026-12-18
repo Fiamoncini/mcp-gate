@@ -135,13 +135,38 @@ class GateProxy:
         )
         return _msg(f"mcp-gate refused this call: {reason}.")
 
-    def _rate_limited(self, name: str, rule: ToolRule) -> str | None:
-        if rule.rate_limit and not self.limiter.would_allow(name, rule.rate_limit):
-            rl = rule.rate_limit
-            return f"rate limit reached for '{name}' ({rl.calls} per {rl.per_seconds:g}s)"
-        grl = self.policy.global_rate_limit
-        if grl and not self.limiter.would_allow(GLOBAL_KEY, grl):
+    def _limits(self, name: str, rule: ToolRule) -> list[tuple[str, Any]]:
+        out: list[tuple[str, Any]] = []
+        if rule.rate_limit:
+            out.append((name, rule.rate_limit))
+        if self.policy.global_rate_limit:
+            out.append((GLOBAL_KEY, self.policy.global_rate_limit))
+        return out
+
+    def _limit_reason(self, key: str, name: str, rule: ToolRule) -> str:
+        if key == GLOBAL_KEY:
+            grl = self.policy.global_rate_limit
             return f"global rate limit reached ({grl.calls} per {grl.per_seconds:g}s)"
+        rl = rule.rate_limit
+        return f"rate limit reached for '{name}' ({rl.calls} per {rl.per_seconds:g}s)"
+
+    def _rate_limited(self, name: str, rule: ToolRule) -> str | None:
+        """Early check, records nothing. The slot is taken atomically in `_execute`."""
+        for key, limit in self._limits(name, rule):
+            if not self.limiter.would_allow(key, limit):
+                return self._limit_reason(key, name, rule)
+        return None
+
+    def _admit_prompt(self, name: str, mode: str) -> str | None:
+        """Bound the work done before a person answers: dry runs, dialogs, pending requests."""
+        if mode == "mrtr" and len(self.approvals) >= self.policy.confirm_max_pending:
+            return "too many approval requests are open"
+        if mode == "token" and self.store is not None:
+            if self.store.count() >= self.policy.confirm_max_pending:
+                return "too many approval requests are open"
+        rate = self.policy.confirm_prompt_rate
+        if not self.limiter.allow(f"prompt:{name}", rate):
+            return f"too many approval prompts for '{name}' ({rate.calls} per {rate.per_seconds:g}s)"
         return None
 
     # ------------------------------------------------------------------ confirmation
@@ -180,6 +205,9 @@ class GateProxy:
         if mode == "mrtr":
             answer = (params.input_responses or {}).get(INPUT_KEY)
             if answer is None:
+                busy = self._admit_prompt(name, mode)
+                if busy:
+                    return self._refuse(call_id, name, args, busy)
                 preview = await self._preview(name, args, rule)
                 try:
                     state = self.approvals.issue(name, ahash)
@@ -213,6 +241,9 @@ class GateProxy:
             return self._decline(call_id, name, args, "the person declined")
 
         if mode == "elicit":
+            busy = self._admit_prompt(name, mode)
+            if busy:
+                return self._refuse(call_id, name, args, busy)
             preview = await self._preview(name, args, rule)
             result = await ctx.session.elicit_form(
                 prompt_text(name, args, preview, call_id), APPROVAL_SCHEMA
@@ -242,6 +273,9 @@ class GateProxy:
                 f"mcp-gate: request {found.id} is still waiting for a person to approve it. "
                 "Do not retry until the user says it was approved."
             )
+        busy = self._admit_prompt(name, "token")
+        if busy:
+            return self._refuse(call_id, name, args, busy)
         preview = await self._preview(name, args, rule)
         pend = self.store.create(name, args, preview)
         self.audit.record(
@@ -287,6 +321,12 @@ class GateProxy:
         self, call_id: str, name: str, args: dict[str, Any], rule: ToolRule,
         decision: str, approved_by: str,
     ) -> types.CallToolResult:
+        # Take the rate limit slot before the first await, so concurrent calls cannot all
+        # pass the early check. The slot is kept even if the server fails: a failed write
+        # may still have done something.
+        full = self.limiter.reserve(self._limits(name, rule))
+        if full:
+            return self._refuse(call_id, name, args, self._limit_reason(full, name, rule))
         before = await self._snapshot(rule, args)
         send = dict(args)
         if rule.dry_run_arg:
@@ -300,9 +340,6 @@ class GateProxy:
             )
             return _msg(f"mcp-gate: the downstream server failed ({type(exc).__name__}).")
         after = await self._snapshot(rule, args)
-        self.limiter.record(name)
-        if self.policy.global_rate_limit:
-            self.limiter.record(GLOBAL_KEY)
         self.audit.record(
             tool=name, args=args, decision=decision, approved_by=approved_by, call_id=call_id,
             before=before, after=after,

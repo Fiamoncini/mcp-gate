@@ -185,6 +185,18 @@ class TokenStore:
                 return p
         return None
 
+    def count(self) -> int:
+        """Requests that still occupy a slot (pending or decided, not yet used or expired)."""
+        now = time.time()
+        n = 0
+        for path in self.dir.glob("*.json"):
+            p = self._load(path)
+            if p is None or p.expires < now:
+                path.unlink(missing_ok=True)
+                continue
+            n += 1
+        return n
+
     def create(self, tool: str, args: dict[str, Any], preview: str | None) -> Pending:
         now = time.time()
         p = Pending(

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
+import mcp_types as types
 import pytest
 from mcp import Client
 from mcp_types import ElicitResult
@@ -77,3 +80,43 @@ async def gate_client(
         kw = {"elicitation_callback": elicit_cb, **client_kw}
         async with Client(server, mode=mode, **kw) as client:
             yield client, prompts, audit_path, store
+
+
+# --- a fake downstream for unit tests of the proxy -----------------------------------
+
+SCHEMA = {
+    "type": "object",
+    "properties": {"n": {"type": "integer"}, "dry_run": {"type": "boolean"}},
+}
+
+
+class SlowDownstream:
+    """Counts real writes and dry runs. Each call takes a little time, like a real server."""
+
+    def __init__(self, delay: float = 0.02) -> None:
+        self.delay = delay
+        self.writes = 0
+        self.previews = 0
+        self.on_call = None  # optional hook, called with the arguments before answering
+
+    async def list_tools(self):
+        return [types.Tool(name="w", input_schema=SCHEMA)]
+
+    async def call_tool(self, name, arguments):
+        await asyncio.sleep(self.delay)
+        if self.on_call:
+            self.on_call(arguments)
+        if arguments.get("dry_run"):
+            self.previews += 1
+        else:
+            self.writes += 1
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
+
+
+def ctx(modern: bool = True):
+    session = SimpleNamespace(check_client_capability=lambda _c: True, can_send_request=not modern)
+    return SimpleNamespace(session=session, protocol_version="2026-07-28" if modern else "2025-11-25")
+
+
+def call(n: int = 1, **kw) -> types.CallToolRequestParams:
+    return types.CallToolRequestParams(name="w", arguments={"n": n}, **kw)

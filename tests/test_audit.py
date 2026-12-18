@@ -49,3 +49,77 @@ def test_otel_sink_makes_a_span(tmp_path):
     assert span.attributes["mcp_gate.decision"] == "confirm_approved"
     assert span.attributes["mcp_gate.approved_by"] == "elicitation"
     assert "amount" not in str(dict(span.attributes))  # arguments stay out of spans
+
+
+# --- review findings ---------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+from conftest import SlowDownstream, call, ctx  # noqa: E402
+
+from mcp_gate.policy import parse_policy  # noqa: E402
+from mcp_gate.proxy import GateProxy  # noqa: E402
+
+SEPARATORS = ["\u2028", "\u2029", "\u0085", "\x0b", "\x0c", "\x1c", "\r"]
+
+
+@pytest.mark.parametrize("sep", SEPARATORS)
+def test_f05_line_separators_in_values_do_not_break_the_chain(tmp_path, sep):
+    p = tmp_path / "a.jsonl"
+    log = AuditLog(p)
+    log.record(tool=f"t{sep}x", args={"note": f"a{sep}b"}, decision="allow")
+    log.record(tool="t", args={}, decision="allow")
+    assert verify(p) == (True, 2, "ok")
+    AuditLog(p).record(tool="after-restart", args={"v": sep}, decision="allow")
+    assert verify(p) == (True, 3, "ok")
+    assert p.read_bytes().count(b"\n") == 3
+
+
+def test_f05_verify_reports_a_damaged_line_instead_of_crashing(tmp_path):
+    p = tmp_path / "a.jsonl"
+    AuditLog(p).record(tool="t", args={}, decision="allow")
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write("{not json\n")
+    ok, n, msg = verify(p)
+    assert not ok and n == 1 and "line 2" in msg
+
+
+def _proxy(tmp_path, tool):
+    down = SlowDownstream(0)
+    log = AuditLog(tmp_path / "audit.jsonl")
+    return GateProxy(parse_policy({"tools": {"w": tool}}), down, log), down, log
+
+
+async def test_f10_no_forwarding_when_the_audit_log_cannot_be_written(tmp_path):
+    proxy, down, log = _proxy(tmp_path, {"action": "allow"})
+    log.path = tmp_path  # a directory: every write fails
+    r = await proxy.call_tool(ctx(), call())
+    assert r.is_error and "audit" in r.content[0].text
+    assert down.writes == 0
+
+
+async def test_f10_intent_is_logged_before_the_call_is_forwarded(tmp_path):
+    proxy, down, log = _proxy(tmp_path, {"action": "allow"})
+    seen = []
+    down.on_call = lambda _a: seen.append(log.path.read_text(encoding="utf-8"))
+    r = await proxy.call_tool(ctx(), call())
+    assert not r.is_error
+    intent = json.loads(seen[0].splitlines()[-1])
+    assert intent["decision"] == "forward" and intent["approved_by"] == "policy"
+    final = json.loads(log.path.read_text(encoding="utf-8").splitlines()[-1])
+    assert final["decision"] == "allow" and final["id"] == intent["id"]
+
+
+async def test_f10_a_refusal_still_refuses_when_the_audit_log_fails(tmp_path):
+    proxy, down, log = _proxy(tmp_path, {"action": "deny"})
+    log.path = tmp_path
+    r = await proxy.call_tool(ctx(), call())
+    assert r.is_error and down.writes == 0
+
+
+def test_f10_startup_warns_loudly_when_audit_is_off():
+    from mcp_gate.cli import startup_warnings
+
+    warnings = startup_warnings(parse_policy({}), audit_path=None, host="127.0.0.1", transport="stdio")
+    assert any("AUDIT LOG IS OFF" in w for w in warnings)
+    assert startup_warnings(parse_policy({}), audit_path="a.jsonl", host="127.0.0.1", transport="stdio") == []

@@ -13,6 +13,16 @@ from typing import Any, Protocol
 from .sanitize import mask_text, mask_value
 
 
+class AuditError(RuntimeError):
+    """The audit line could not be written."""
+
+
+def _lines(text: str) -> list[str]:
+    # Split on "\n" only. str.splitlines() also splits on U+2028, U+2029, U+0085 and
+    # other separators that can sit inside a JSON string.
+    return [line for line in text.split("\n") if line]
+
+
 class Sink(Protocol):
     def emit(self, record: dict[str, Any]) -> None: ...
 
@@ -25,8 +35,12 @@ class AuditLog:
     """Writes one JSON object per line.
 
     Each record carries `prev`, the SHA-256 of the previous line. Deleting or editing a
-    line breaks the chain, which `verify` reports. Someone who can rewrite the whole file
-    can rebuild the chain, so this detects accidents and casual edits only.
+    line breaks the chain, which `verify` reports. Cutting lines off the end does not:
+    the shorter file is still a valid chain. Someone who can rewrite the whole file can
+    rebuild the chain, so this detects accidents and casual edits only.
+
+    `record` raises AuditError when the line cannot be written. The proxy relies on that
+    to refuse to forward a call it could not log.
     """
 
     def __init__(self, path: str | Path | None, extra_sinks: list[Sink] | None = None) -> None:
@@ -37,7 +51,7 @@ class AuditLog:
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if self.path.exists():
-                lines = self.path.read_text(encoding="utf-8").splitlines()
+                lines = _lines(self.path.read_text(encoding="utf-8"))
                 if lines:
                     self._last = _digest(lines[-1])
 
@@ -71,10 +85,14 @@ class AuditLog:
             rec["result"] = result
         with self._lock:
             rec["prev"] = self._last
-            line = json.dumps(rec, ensure_ascii=False, sort_keys=True)
+            # ASCII only: every line separator a reader might honour is escaped.
+            line = json.dumps(rec, ensure_ascii=True, sort_keys=True)
             if self.path:
-                with self.path.open("a", encoding="utf-8") as fh:
-                    fh.write(line + "\n")
+                try:
+                    with self.path.open("a", encoding="utf-8", newline="\n") as fh:
+                        fh.write(line + "\n")
+                except OSError as exc:
+                    raise AuditError(f"cannot write the audit log: {type(exc).__name__}") from exc
             self._last = _digest(line)
         for sink in self._sinks:
             try:
@@ -88,9 +106,12 @@ def verify(path: str | Path) -> tuple[bool, int, str]:
     """Check the hash chain. Returns (ok, lines_checked, message)."""
     prev = "0" * 64
     count = 0
-    for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
-        rec = json.loads(line)
-        if rec.get("prev") != prev:
+    for n, line in enumerate(_lines(Path(path).read_text(encoding="utf-8")), start=1):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            return False, count, f"line {n} is not valid JSON"
+        if not isinstance(rec, dict) or rec.get("prev") != prev:
             return False, count, f"chain broken at line {n}"
         prev = _digest(line)
         count += 1

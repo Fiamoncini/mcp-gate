@@ -8,13 +8,14 @@ downstream calls and the confirmation, so the order is easy to read and to test.
 
 from __future__ import annotations
 
+import sys
 import uuid
 from typing import Any, Protocol
 
 import mcp_types as types
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
-from .audit import AuditLog
+from .audit import AuditError, AuditLog
 from .confirm import (
     APPROVAL_SCHEMA,
     MrtrApprovals,
@@ -126,10 +127,17 @@ class GateProxy:
             return await self._execute(call_id, name, args, rule, "allow", "policy")
         return await self._confirm(ctx, params, call_id, name, args, rule)
 
+    def _log(self, **kw: Any) -> None:
+        """Audit a decision that does not forward anything. A failed write must not undo a refusal."""
+        try:
+            self.audit.record(**kw)
+        except AuditError as exc:
+            print(f"mcp-gate: {exc}", file=sys.stderr, flush=True)
+
     def _refuse(
         self, call_id: str, name: str, args: dict[str, Any], reason: str
     ) -> types.CallToolResult:
-        self.audit.record(
+        self._log(
             tool=name, args=args, decision="deny", reason=reason, call_id=call_id,
             result={"is_error": True},
         )
@@ -213,7 +221,7 @@ class GateProxy:
                     state = self.approvals.issue(name, ahash)
                 except TooManyPending:
                     return self._refuse(call_id, name, args, "too many approval requests are open")
-                self.audit.record(
+                self._log(
                     tool=name, args=args, decision="confirm_requested", call_id=call_id,
                     preview=preview, reason="mrtr",
                 )
@@ -278,7 +286,7 @@ class GateProxy:
             return self._refuse(call_id, name, args, busy)
         preview = await self._preview(name, args, rule)
         pend = self.store.create(name, args, preview)
-        self.audit.record(
+        self._log(
             tool=name, args=args, decision="confirm_pending", call_id=call_id,
             preview=preview, reason=f"token request {pend.id}",
         )
@@ -290,7 +298,7 @@ class GateProxy:
         )
 
     def _decline(self, call_id: str, name: str, args: dict[str, Any], why: str) -> types.CallToolResult:
-        self.audit.record(
+        self._log(
             tool=name, args=args, decision="confirm_declined", reason=why, call_id=call_id,
             result={"is_error": True},
         )
@@ -324,9 +332,21 @@ class GateProxy:
         # Take the rate limit slot before the first await, so concurrent calls cannot all
         # pass the early check. The slot is kept even if the server fails: a failed write
         # may still have done something.
-        full = self.limiter.reserve(self._limits(name, rule))
+        limits = self._limits(name, rule)
+        full = self.limiter.reserve(limits)
         if full:
             return self._refuse(call_id, name, args, self._limit_reason(full, name, rule))
+        # Fail closed: the intent is on disk before anything is sent, or nothing is sent.
+        try:
+            self.audit.record(
+                tool=name, args=args, decision="forward", reason=decision,
+                approved_by=approved_by, call_id=call_id,
+            )
+        except AuditError as exc:
+            for key, _limit in limits:
+                self.limiter.release(key)
+            print(f"mcp-gate: {exc}", file=sys.stderr, flush=True)
+            return _msg("mcp-gate: the audit log could not be written, so the call was not forwarded.")
         before = await self._snapshot(rule, args)
         send = dict(args)
         if rule.dry_run_arg:
@@ -334,13 +354,13 @@ class GateProxy:
         try:
             res = await self.down.call_tool(name, send)
         except Exception as exc:  # noqa: BLE001 - report any downstream failure as a tool error
-            self.audit.record(
+            self._log(
                 tool=name, args=args, decision=decision, approved_by=approved_by, call_id=call_id,
                 before=before, result={"is_error": True, "error": type(exc).__name__},
             )
             return _msg(f"mcp-gate: the downstream server failed ({type(exc).__name__}).")
         after = await self._snapshot(rule, args)
-        self.audit.record(
+        self._log(
             tool=name, args=args, decision=decision, approved_by=approved_by, call_id=call_id,
             before=before, after=after,
             result={"is_error": bool(res.is_error), "preview": mask_text(_text_of(res))[:300]},

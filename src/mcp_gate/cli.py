@@ -22,6 +22,43 @@ def _log(msg: str) -> None:
     print(f"mcp-gate: {msg}", file=sys.stderr, flush=True)
 
 
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def startup_warnings(policy, audit_path, host: str, transport: str) -> list[str]:
+    """Things an operator must not miss. Printed to stderr at start-up."""
+    out = []
+    if not audit_path:
+        out.append(
+            "WARNING: THE AUDIT LOG IS OFF. No decision will be recorded. "
+            "Set audit.path in the policy or pass --audit."
+        )
+    if transport == "http" and host not in LOOPBACK:
+        out.append(
+            f"WARNING: listening on {host}, which is not loopback. The gate has no authentication: "
+            "anyone who can reach this port is a client, and a client can answer its own "
+            "approval prompts. Put an authenticating proxy in front, or bind to 127.0.0.1."
+        )
+    return out
+
+
+def transport_security(host: str):
+    """Host and Origin checks against DNS rebinding.
+
+    For a loopback bind the SDK turns them on by itself. For any other bind the SDK leaves
+    them off, so the gate turns them on for the address it was told to listen on.
+    """
+    if host in LOOPBACK:
+        return None
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[f"{host}:*"],
+        allowed_origins=[f"http://{host}:*", f"https://{host}:*"],
+    )
+
+
 async def serve(args: argparse.Namespace) -> None:
     from mcp import Client, StdioServerParameters
 
@@ -33,6 +70,8 @@ async def serve(args: argparse.Namespace) -> None:
         sinks.append(OtelSink())
     audit_path = args.audit or policy.audit_path
     audit = AuditLog(audit_path, sinks)
+    for warning in startup_warnings(policy, audit_path, args.host, args.transport):
+        _log(warning)
     store = TokenStore(args.state_dir or default_state_dir(), policy.confirm_ttl_seconds)
 
     if args.upstream_url:
@@ -54,7 +93,9 @@ async def serve(args: argparse.Namespace) -> None:
         else:
             import uvicorn
 
-            app = server.streamable_http_app(host=args.host)
+            app = server.streamable_http_app(
+                host=args.host, transport_security=transport_security(args.host)
+            )
             config = uvicorn.Config(app, host=args.host, port=args.port, log_level="warning")
             _log(f"listening on http://{args.host}:{args.port}/mcp")
             await uvicorn.Server(config).serve()

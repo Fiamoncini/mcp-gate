@@ -1,48 +1,14 @@
 """Findings 2 and 3: rate limits under concurrency, and limits on the work done before a person answers."""
 
 import asyncio
-from types import SimpleNamespace
 
 import mcp_types as types
 
+from conftest import SlowDownstream, call, ctx
 from mcp_gate.audit import AuditLog
 from mcp_gate.confirm import TokenStore
 from mcp_gate.policy import parse_policy
 from mcp_gate.proxy import GateProxy
-
-SCHEMA = {
-    "type": "object",
-    "properties": {"n": {"type": "integer"}, "dry_run": {"type": "boolean"}},
-}
-
-
-class SlowDownstream:
-    """Counts real writes and dry runs. Each call takes a little time, like a real server."""
-
-    def __init__(self, delay: float = 0.02) -> None:
-        self.delay = delay
-        self.writes = 0
-        self.previews = 0
-
-    async def list_tools(self):
-        return [types.Tool(name="w", input_schema=SCHEMA)]
-
-    async def call_tool(self, name, arguments):
-        await asyncio.sleep(self.delay)
-        if arguments.get("dry_run"):
-            self.previews += 1
-        else:
-            self.writes += 1
-        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
-
-
-def ctx(modern: bool = True):
-    session = SimpleNamespace(check_client_capability=lambda _c: True, can_send_request=not modern)
-    return SimpleNamespace(session=session, protocol_version="2026-07-28" if modern else "2025-11-25")
-
-
-def call(n: int = 1, **kw) -> types.CallToolRequestParams:
-    return types.CallToolRequestParams(name="w", arguments={"n": n}, **kw)
 
 
 def make(tool: dict, tmp_path, confirm: dict | None = None, **top):

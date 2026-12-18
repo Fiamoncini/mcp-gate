@@ -76,3 +76,51 @@ def test_bare_off_in_yaml_means_marking_off():
 
     data = yaml.safe_load("output:\n  mark: off\n")  # PyYAML turns `off` into False
     assert parse_policy(data).output.mark == "off"
+
+
+# --- review findings ---------------------------------------------------------------
+
+
+def test_f04_sdk_accepts_nan_and_infinity_in_json_input():
+    """Records why the gate must check: the SDK's JSON parsers (stdio and HTTP) let NaN through."""
+    import pydantic_core
+    from mcp_types import jsonrpc_message_adapter
+
+    line = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"a":NaN,"b":-Infinity}}}'
+    msg = jsonrpc_message_adapter.validate_json(line, by_name=False)  # stdio
+    assert msg.params["arguments"]["a"] != msg.params["arguments"]["a"]  # NaN
+    assert pydantic_core.from_json(line)["params"]["arguments"]["b"] == float("-inf")  # HTTP
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_f04_non_finite_numbers_fail_the_range_check(bad):
+    r = rule(args={"amount": {"min": 0.01, "max": 100}})
+    assert check_arguments(r, {"amount": bad})
+
+
+def test_f04_non_finite_numbers_are_refused_anywhere_in_the_arguments():
+    r = rule(args={"note": {"max_length": 50}, "meta": {}})
+    assert check_arguments(r, {"note": "ok", "meta": {"x": [1, float("nan")]}})
+    assert check_arguments(rule(), {"x": float("inf")})  # no argument rules at all
+
+
+def test_bool_does_not_pass_an_integer_enum():
+    r = rule(args={"level": {"enum": [0, 1, 2]}})
+    assert check_arguments(r, {"level": False})
+    assert check_arguments(r, {"level": True})
+    assert check_arguments(r, {"level": 1}) is None
+    assert check_arguments(r, {"level": 1.0}) is None  # JSON has one number type
+
+
+def test_integer_does_not_pass_a_bool_enum():
+    r = rule(args={"flag": {"enum": [True]}})
+    assert check_arguments(r, {"flag": 1})
+    assert check_arguments(r, {"flag": True}) is None
+
+
+def test_omitted_argument_skips_its_rule_unless_required():
+    """Documented behaviour: an omitted argument is not checked unless the rule says required."""
+    r = rule(args={"amount": {"max": 100}})
+    assert check_arguments(r, {}) is None
+    r = rule(args={"amount": {"max": 100, "required": True}})
+    assert "missing" in check_arguments(r, {})

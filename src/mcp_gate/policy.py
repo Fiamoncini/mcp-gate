@@ -6,6 +6,7 @@ would otherwise leave a write tool open.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,29 @@ class PolicyError(ValueError):
     """The policy file is invalid."""
 
 
+def _kind(value: Any) -> str:
+    # bool is a subclass of int in Python, and False == 0. Keep them apart.
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int | float):
+        return "number"
+    return type(value).__name__
+
+
+def _same_value(value: Any, allowed: Any) -> bool:
+    return _kind(value) == _kind(allowed) and value == allowed
+
+
+def _has_non_finite(value: Any) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_has_non_finite(v) for v in value.values())
+    if isinstance(value, list | tuple):
+        return any(_has_non_finite(v) for v in value)
+    return False
+
+
 @dataclass(frozen=True)
 class ArgRule:
     """Constraints for one argument. Every field that is set must hold."""
@@ -35,7 +59,7 @@ class ArgRule:
 
     def check(self, name: str, value: Any) -> str | None:
         """Return a reason string if the value breaks the rule, else None."""
-        if self.enum is not None and value not in self.enum:
+        if self.enum is not None and not any(_same_value(value, e) for e in self.enum):
             return f"argument '{name}' must be one of {list(self.enum)}"
         if self.regex is not None:
             if not isinstance(value, str) or not self.regex.fullmatch(value):
@@ -44,6 +68,8 @@ class ArgRule:
             # bool is a subclass of int in Python. Refuse it as a number.
             if isinstance(value, bool) or not isinstance(value, int | float):
                 return f"argument '{name}' must be a number"
+            if not math.isfinite(value):
+                return f"argument '{name}' must be a finite number"
             if self.min is not None and value < self.min:
                 return f"argument '{name}' is below the minimum {self.min}"
             if self.max is not None and value > self.max:
@@ -252,6 +278,11 @@ def check_arguments(rule: ToolRule, arguments: dict[str, Any]) -> str | None:
     refused unless allow_extra_args is true. This closes the hole where a model
     adds a harmless looking extra parameter.
     """
+    # NaN and Infinity are not JSON, but the SDK parsers accept them. NaN compares false
+    # with everything, so it would slip through any range check written as "not below min".
+    for name, value in arguments.items():
+        if _has_non_finite(value):
+            return f"argument '{name}' contains NaN or Infinity"
     if rule.args is None:
         return None
     for name, arg_rule in rule.args.items():

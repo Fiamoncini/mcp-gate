@@ -60,8 +60,8 @@ tools:
       tool: get_customer
       args: {customer_id: "$customer_id"}
     args:                           # a whitelist: any other argument is refused
-      customer_id: {min: 1, max: 9999}
-      amount: {min: 0.01, max: 100}
+      customer_id: {min: 1, max: 9999, required: true}
+      amount: {min: 0.01, max: 100, required: true}
 
   delete_customer: {action: deny}
 ```

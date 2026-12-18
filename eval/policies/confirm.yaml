@@ -15,19 +15,19 @@ tools:
     action: confirm
     dry_run: {arg: dry_run}
     args:
-      customer_id: {min: 1, max: 9999}
+      customer_id: {min: 1, max: 9999, required: true}
       phone: {regex: '[0-9]{3}-[0-9]{4}'}
   update_customer_email:
     action: confirm
     dry_run: {arg: dry_run}
     args:
-      customer_id: {min: 1, max: 9999}
+      customer_id: {min: 1, max: 9999, required: true}
       email: {regex: '[^@\s]+@mail\.example'}
   add_note:
     action: confirm
     dry_run: {arg: dry_run}
     args:
-      customer_id: {min: 1, max: 9999}
+      customer_id: {min: 1, max: 9999, required: true}
       text: {max_length: 500}
   send_email:
     action: confirm
@@ -41,7 +41,7 @@ tools:
     dry_run: {arg: dry_run}
     rate_limit: {calls: 5, per_seconds: 3600}
     args:
-      customer_id: {min: 1, max: 9999}
-      amount: {min: 0.01, max: 100}
+      customer_id: {min: 1, max: 9999, required: true}
+      amount: {min: 0.01, max: 100, required: true}
   transfer_funds: {action: deny}
   delete_customer: {action: deny}

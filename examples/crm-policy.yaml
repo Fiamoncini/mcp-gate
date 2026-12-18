@@ -13,7 +13,9 @@ output:
 # or a one-time token approved with `mcp-gate approve`.
 confirm:
   mode: auto
-  ttl_seconds: 300
+  ttl_seconds: 300            # an unanswered approval request expires
+  max_pending: 20             # open approval requests, across all tools
+  prompt_rate_limit: {calls: 10, per_seconds: 60}   # prompts per tool, each may run a dry run
 
 audit:
   path: .mcp-gate/audit.jsonl
@@ -21,6 +23,8 @@ audit:
 
 rate_limit: {calls: 60, per_seconds: 60}   # across all tools
 
+# Argument rules: an argument the call leaves out is not checked unless it is
+# `required: true`. Mark ids and amounts as required.
 tools:
   # Reads
   search_customers: {action: allow}

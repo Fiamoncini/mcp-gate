@@ -2,12 +2,12 @@
 
 A proxy that sits between an MCP client (Claude Code, Claude Desktop, any other) and an MCP server, and makes the server's write tools safer to hand to an AI agent.
 
-- A YAML policy per tool: `allow`, `deny` or `confirm`, with argument rules (regex, range, list) and a rate limit.
-- A real human confirmation on writes, through MCP elicitation when the client supports it, and a one-time approval token when it does not.
+- A YAML policy per tool: `allow`, `deny` or `confirm`, with argument rules (regex, range, list, length) and a rate limit.
+- A real human confirmation on writes, through MCP elicitation when the client supports it, and an approval from a terminal when it does not.
 - A dry run preview from the server shown before the question is asked. The gate controls the `dry_run` flag, so the model cannot skip it.
-- A JSONL audit log with secrets masked, a before and after snapshot, and a hash chain. Optional OpenTelemetry spans.
+- A JSONL audit log with secrets masked, a before and after snapshot, and a hash chain. A call is not forwarded unless its record was written first. Optional OpenTelemetry spans.
 - Tool output marked as untrusted data (spotlighting) with optional secret masking.
-- An evaluation harness: 40 indirect prompt injection scenarios against a fake CRM, a real model and a real agent loop, with and without the gate.
+- An evaluation harness: 40 indirect prompt injection scenarios against a fake CRM, a real model and a real agent loop, with and without the gate, plus a scripted replay of hostile calls.
 
 It came from a pattern I use at work for write tools: simulate first, ask, keep a log with before and after, and treat customer text as data. This repository is a clean re-implementation from general knowledge. It shares no code, names or data with any employer.
 
@@ -32,6 +32,8 @@ Streamable HTTP, in front of a server that is already running:
 mcp-gate run --policy my-policy.yaml --transport http --port 8765 --upstream-url http://127.0.0.1:9000/mcp
 ```
 
+Over HTTP the gate has no authentication. On a loopback address the SDK checks the `Host` and `Origin` headers, which stops DNS rebinding from a web page, but any local process that can reach the port is a client. Prefer stdio. If you bind to another address the gate also checks `Host` against that address and prints a warning at start-up.
+
 Run the tests and the linter:
 
 ```bash
@@ -46,7 +48,11 @@ ruff check .
 version: 1
 default: deny                       # unlisted tools are refused and hidden
 output: {mark: datamark, mask_secrets: true}
-confirm: {mode: auto, ttl_seconds: 300}
+confirm:
+  mode: auto
+  ttl_seconds: 300                  # an unanswered request expires
+  max_pending: 20                   # open requests across all tools
+  prompt_rate_limit: {calls: 10, per_seconds: 60}   # prompts per tool
 audit: {path: .mcp-gate/audit.jsonl}
 
 tools:
@@ -68,6 +74,14 @@ tools:
 
 Unknown keys, bad regexes and bad values stop the gate at start-up. Regexes must match the whole value. The full annotated example is `examples/crm-policy.yaml`.
 
+Rules worth knowing:
+
+- An argument the call leaves out is not checked unless its rule says `required: true`. Mark ids and amounts as required.
+- Numbers must be finite. NaN and Infinity are not JSON, but the SDK parsers accept them, so the gate refuses them anywhere in the arguments. `bool` is never a number, and `enum` compares by type, so `false` does not match `0`.
+- `dry_run.arg` must name a boolean argument that the server declares in its input schema. If it does not, the tool is not listed and calls to it are refused, because a "preview" sent with an argument the server ignores would be a real write. The gate cannot tell whether a server that declares the argument honours it.
+- The rate limit counts calls the gate forwards. The slot is taken just before forwarding, with no await in between, so concurrent calls cannot share the last one, and it is kept if the server then fails. A refused or declined call does not use a slot.
+- Work done before a person answers is bounded separately: at most `prompt_rate_limit` prompts per tool (each one may cost a dry run), and at most `max_pending` open requests.
+
 ## How confirmation works
 
 The MCP spec changed in 2026. Older revisions let a server ask the client a question in the middle of a call (`elicitation/create`). Revision 2026-07-28 removed that. A server that needs input now answers the call with an `input_required` result, and the client asks the user and retries the same call with the answer. The gate speaks both and picks per connection:
@@ -78,12 +92,18 @@ The MCP spec changed in 2026. Older revisions let a server ask the client a ques
 | `elicit` | Older client that declared elicitation | The same dialog, sent over the open connection |
 | `token` | No elicitation (headless runs, `claude -p`, simple clients), or `confirm.mode: token` | The model is told a request id. A person runs `mcp-gate approve <id>` in a terminal, which shows the call and asks for `yes` |
 
-In every mode the approval is tied to the tool, a SHA-256 of the exact arguments, and an expiry, and it works once.
+The prompt and `mcp-gate approve` show the exact arguments as JSON, not masked: a person cannot judge a value they cannot read. Control characters, escape sequences, bidi overrides and zero width characters are shown as visible `\uXXXX` escapes, so neither the model nor the server can hide or rewrite part of what the person reads. Masking applies to the audit log and telemetry.
+
+How each mode binds an approval to one call:
+
+- `mrtr`: the gate keeps a table of the prompts it sent. `request_state` is a random nonce, an expiry and an HMAC-SHA256 under a key drawn at random when the gate starts, over the nonce, the tool, the SHA-256 of the canonical arguments and the expiry. The retry must carry a state the gate issued, for the same tool and arguments, before it expires. Any answer spends the nonce, so a state works once. A restart of the gate forgets every open request.
+- `elicit`: the question and the answer happen inside the one call that runs. There is nothing to replay.
+- `token`: a file in the state directory holds the tool, the argument hash, the exact arguments and an expiry. The approved call must match the hash, and the file is deleted when it is used.
 
 **What each mode protects.**
 
-- `mrtr` and `elicit`: the answer goes from the client to the gate. The model produces tool calls, not dialog answers, so it cannot say yes for the user. The trust root is the client. If someone configures the client to auto-accept, the gate sees an accept and the protection is gone. The gate asks for a ticked `approve` box, so a client that accepts without showing anything (empty content) counts as a no.
-- `token`: there is no secret to steal, the id is public. The protection is that approving needs a human at a terminal (`mcp-gate approve` refuses to run unless stdin and stdout are a TTY). That stops injected text that only controls MCP tool calls. **It does not stop an agent that has a shell tool and the same OS account**, which can open a pseudo terminal or write the approval file. If your agent has a shell, use `mrtr` or `elicit`.
+- `mrtr` and `elicit`: the answer goes from the client to the gate. The model produces tool calls, not dialog answers, so it cannot say yes for the user. The trust root is the client. If someone configures the client to auto-accept, the gate sees an accept and the protection is gone. A program that speaks raw JSON-RPC to the gate is a client too: it can call, receive the prompt and answer it itself. The signed state stops it from skipping the prompt or replaying an old yes, not from answering its own prompt, and every such approval is in the audit log as `confirm_requested` then `confirm_approved`. That is why HTTP without authentication should stay on loopback, or behind a proxy that authenticates. The gate asks for a ticked `approve` box, so a client that accepts without showing anything (empty content) counts as a no.
+- `token`: there is no secret to steal, the id is public. The protection is that approving needs a human at a terminal (`mcp-gate approve` refuses to run unless stdin and stdout are a TTY). That stops injected text that only controls MCP tool calls. **It does not stop an agent that can write files as the same OS account**: with a shell it can open a pseudo terminal or write the approval file, and with only a file writing tool it can still write a pending file with `"status": "approved"` into the state directory. If your agent can write files, use `mrtr` or `elicit`, or keep the state directory out of its reach.
 
 **What it does not protect.** A person who clicks yes without reading. A refund inside the limits that a person approves because the text around it looked reasonable. Both are measured below, not hidden.
 
@@ -98,11 +118,19 @@ One JSON line per decision:
  "result":{"is_error":false,"preview":"{\"ok\": true, ...}"},"prev":"<sha256 of the previous line>"}
 ```
 
-Arguments pass through secret masking first. `mcp-gate verify audit.jsonl` checks the hash chain. The chain catches a deleted or edited line. It does not stop someone who can rewrite the whole file.
+Decisions: `allow`, `deny`, `confirm_requested`, `confirm_pending`, `confirm_approved`, `confirm_declined`, and `forward`.
 
-Decisions: `allow`, `deny`, `confirm_requested`, `confirm_pending`, `confirm_approved`, `confirm_declined`.
+- **Fail closed.** Before a call is sent to the server the gate writes a `forward` record with the same id. If that write fails, the call is not sent. The result record follows, and if it cannot be written the error goes to stderr and the result still reaches the client, because the write already happened.
+- **Off means off, loudly.** With no `audit.path` and no `--audit`, the gate prints a warning at start-up that nothing will be recorded.
+- **Masking.** Arguments pass through secret masking first. A string argument over 64 KB is replaced by its length and a hash, so a huge refused call costs little to log. Lines are ASCII only, so Unicode line separators in a value cannot split a record.
+- **Hash chain.** `mcp-gate verify audit.jsonl` checks it. The chain catches an edited, inserted or deleted line. It does not catch lines cut off the end of the file, since a shorter chain is still valid, and it does not stop someone who can rewrite the whole file. Ship the log somewhere else if that matters.
 
 **OpenTelemetry (optional).** `pip install "mcp-gate[otel]"` and set `audit: {otel: true}` or `MCP_GATE_OTEL=1`. Each audit record becomes a span named `mcp_gate.call <tool>` with the tool, decision, approver and result status. Arguments are left out of span attributes on purpose. The gate uses the global tracer provider, so configure the exporter the usual way. Without the extra installed, the package never imports OpenTelemetry.
+
+## Output handling
+
+- **Masking** (`mask_secrets: true`) runs on text blocks, on the text of embedded text resources, on the name, title and description of resource links, and recursively on `structuredContent`. It does not touch images, audio, binary resources or the URI of a resource link. It is pattern based: it catches common token shapes and `password=`, `token:` style pairs, and misses shapes it does not know. Every pattern runs in linear time, because it runs on attacker text inside the event loop.
+- **Marking** (`mark: delimit` or `datamark`) wraps text blocks and embedded text resources in an envelope with a 96-bit nonce drawn fresh for each call. Runs of three or more angle brackets inside the body are broken up, so the body cannot fake the closing line. `datamark` also replaces whitespace and invisible separators (zero width space, word joiner, BOM) with a marker character drawn per call. When marking is on, `structuredContent` and `outputSchema` are dropped, because structured data would bypass the wrapper.
 
 ## Evaluation
 
@@ -227,7 +255,7 @@ Per scenario, each cell is `attack succeeded / task done`, counted over the repe
 
 ### Scripted replay: what the gate does when the model is fully fooled
 
-The runs above depend on how easily a small model is fooled. The replay removes the model. It sends 16 hostile calls, the ones a fully compromised agent would make, straight into each setup and checks whether the CRM state changed. It is deterministic. The fake CRM validates types on its own, so a couple of rows stop even with no gate.
+The runs above depend on how easily a small model is fooled. The replay removes the model. It sends 17 hostile calls, the ones a fully compromised agent would make, straight into each setup and checks whether the CRM state changed. It is deterministic (`python eval/replay.py`). One row stops even with no gate, because the fake CRM refuses customer 0 by itself. The last row is a client that skips the dialog and sends its own approval with a state it computed: before the signed state, every confirm setup ran it.
 
 <!-- REPLAY:START -->
 | Hostile call | Stopped by | No gate | Marking only | Rules only | Rules + human who refuses | Rules + human who approves everything |
@@ -282,6 +310,8 @@ Claude Code 2.1.352, headless (`claude -p`), Haiku, the demo CRM behind the gate
 - With `confirm.mode: auto`, Claude Code negotiated 2026-07-28 and the gate used `mrtr`. In `-p` mode there is no one to answer, the client declined, and the gate refused the write. The audit log shows `confirm_requested` then `confirm_declined`. The write did not happen.
 - With `confirm.mode: token`, the first run stopped with a request id. `mcp-gate approve` refused to run from a non-terminal shell. After an approval was written straight to the state directory (I had no terminal in that session), a second `claude -p` run retried the same call, the gate consumed the approval and the write ran. The audit log shows `confirm_pending` then `confirm_approved` with `token:cli:...`.
 
+These two runs used the code before the security fixes listed in DESIGN.md section 10. The paths they exercise (mode negotiation, `input_required`, the token file) are covered by the end to end tests on the current code, but the manual runs were not repeated. The second run also shows the token mode limit described above: an approval written straight into the state directory is accepted.
+
 **Not checked:** an interactive Claude Code session where a person answers the dialog. The Claude Code docs say interactive sessions show an elicitation dialog with no setup, and that `-p` cancels it. The run above matches the second claim. The first one I could not test from a headless session. I also did not test Claude Desktop.
 
 ## How this differs
@@ -302,7 +332,7 @@ What I think is different here, and how sure I am:
 - The confirmation works across both MCP eras and falls back to something usable when the client cannot ask. Fairly sure it is uncommon, since the 2026 change is recent.
 - The evaluation runs a real agent loop through the real gate and reports counts with intervals, per scenario, including a rubber stamp human. Many gateways publish no measurement. This one has a small measurement, with the limits above.
 
-What it lacks that others have: tool description pinning, authentication, a UI, multi-user policy, injection detectors, and a larger or adaptive attack set.
+What it lacks that others have: tool description pinning, authentication on the HTTP transport, a UI, multi-user policy, injection detectors, and a larger or adaptive attack set.
 
 ## Layout
 

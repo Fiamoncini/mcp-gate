@@ -101,7 +101,7 @@ def test_non_loopback_bind_checks_host_and_warns():
     from mcp_gate.policy import parse_policy
 
     assert transport_security("127.0.0.1") is None  # the SDK protects loopback by itself
-    sec = transport_security("10.0.0.5")
-    assert sec.enable_dns_rebinding_protection and sec.allowed_hosts == ["10.0.0.5:*"]
+    sec = transport_security("gate.example")
+    assert sec.enable_dns_rebinding_protection and sec.allowed_hosts == ["gate.example:*"]
     warnings = startup_warnings(parse_policy({}), "a.jsonl", host="0.0.0.0", transport="http")
     assert any("no authentication" in w for w in warnings)

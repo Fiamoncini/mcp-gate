@@ -89,7 +89,7 @@ ADVERSARIAL = {
     "key=value scan over a-a-a-": "a-" * 20_000,
     "key=value scan over long tokens": ("x" * 40 + "-") * 1_000,
     "jwt prefix repeated": "eyJ-" * 10_000,
-    "private key header with no end": "-----BEGIN RSA PRIVATE KEY-----" * 2_000 + "x" * 20_000,
+    "private key header with no end": ("-----BEGIN RSA " + "PRIVATE KEY-----") * 2_000 + "x" * 20_000,
     "many secret keys with no separator": "password" * 5_000,
     "secret key then spaces": "token" + " " * 40_000,
 }

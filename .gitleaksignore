@@ -1,0 +1,2 @@
+# A test string, not a key: the header of a private key, repeated to time the masking regex.
+13fe086a53703f7b13619ea16ffb4e883e6e7a5b:tests/test_sanitize.py:private-key:63

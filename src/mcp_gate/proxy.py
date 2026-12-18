@@ -27,7 +27,7 @@ from .confirm import (
 )
 from .policy import Policy, ToolRule, check_arguments
 from .ratelimit import RateLimiter
-from .sanitize import Marker, mask_text
+from .sanitize import Marker, mask_text, mask_value
 
 INPUT_KEY = "mcp_gate_approval"
 GLOBAL_KEY = "*"
@@ -40,6 +40,20 @@ class Downstream(Protocol):
 
 def _text_of(result: types.CallToolResult) -> str:
     return "\n".join(b.text for b in result.content if isinstance(b, types.TextContent))
+
+
+def _dry_run_problem(tool: types.Tool, rule: ToolRule) -> str | None:
+    arg = rule.dry_run_arg
+    if not arg:
+        return None
+    prop = (tool.input_schema or {}).get("properties", {}).get(arg)
+    kind = prop.get("type") if isinstance(prop, dict) else None
+    if kind == "boolean" or (isinstance(kind, list) and "boolean" in kind):
+        return None
+    return (
+        f"the policy names '{arg}' as its dry run argument, but the server's input schema "
+        "has no boolean argument with that name"
+    )
 
 
 def _msg(text: str, *, error: bool = True) -> types.CallToolResult:
@@ -62,6 +76,7 @@ class GateProxy:
         self.limiter = limiter or RateLimiter()
         self.marker = Marker(policy.output.mark)
         self.approvals = MrtrApprovals(policy.confirm_ttl_seconds, policy.confirm_max_pending)
+        self._dry_run_problem: dict[str, str | None] = {}
 
     @property
     def clock(self):
@@ -77,12 +92,39 @@ class GateProxy:
         self, ctx: Any, params: types.PaginatedRequestParams | None
     ) -> types.ListToolsResult:
         out = []
-        for tool in await self.down.list_tools():
+        for tool in await self._fetch_tools():
             rule = self.policy.rule_for(tool.name)
             if rule.action == "deny" and self.policy.hide_denied:
                 continue
+            if self._dry_run_problem.get(tool.name):
+                continue  # offered only once the server declares the dry run argument
             out.append(self._present(tool, rule))
         return types.ListToolsResult(tools=out)
+
+    async def _fetch_tools(self) -> list[types.Tool]:
+        tools = await self.down.list_tools()
+        seen = {}
+        for tool in tools:
+            problem = _dry_run_problem(tool, self.policy.rule_for(tool.name))
+            if problem and not self._dry_run_problem.get(tool.name):
+                print(f"mcp-gate: tool '{tool.name}' refused: {problem}", file=sys.stderr, flush=True)
+            seen[tool.name] = problem
+        self._dry_run_problem = seen
+        return tools
+
+    async def _dry_run_refusal(self, name: str, rule: ToolRule) -> str | None:
+        """Fail closed when the policy's dry run argument is not a boolean the server declares.
+
+        Otherwise a typo in the policy, or a server that ignores unknown arguments, turns
+        the "preview" into a real write.
+        """
+        if not rule.dry_run_arg:
+            return None
+        if name not in self._dry_run_problem:
+            await self._fetch_tools()
+        if name not in self._dry_run_problem:
+            return f"the server does not list a tool named '{name}'"
+        return self._dry_run_problem[name]
 
     def _present(self, tool: types.Tool, rule: ToolRule) -> types.Tool:
         """What the model sees: the gate-owned dry_run argument is removed from the schema."""
@@ -116,6 +158,9 @@ class GateProxy:
 
         if rule.action == "deny":
             return self._refuse(call_id, name, args, f"tool '{name}' is not allowed by policy")
+        broken = await self._dry_run_refusal(name, rule)
+        if broken:
+            return self._refuse(call_id, name, args, broken)
         bad = check_arguments(rule, args)
         if bad:
             return self._refuse(call_id, name, args, bad)
@@ -368,17 +413,32 @@ class GateProxy:
         return self._sanitize(name, res)
 
     def _sanitize(self, name: str, res: types.CallToolResult) -> types.CallToolResult:
-        mask = self.policy.output.mask_secrets
+        mask = mask_text if self.policy.output.mask_secrets else (lambda t: t)
         blocks: list[Any] = []
         for block in res.content:
             if isinstance(block, types.TextContent):
-                text = mask_text(block.text) if mask else block.text
-                blocks.append(types.TextContent(type="text", text=self.marker.wrap(name, text)))
+                blocks.append(types.TextContent(type="text", text=self.marker.wrap(name, mask(block.text))))
+            elif isinstance(block, types.EmbeddedResource) and isinstance(
+                block.resource, types.TextResourceContents
+            ):
+                inner = block.resource.model_copy(
+                    update={"text": self.marker.wrap(name, mask(block.resource.text))}
+                )
+                blocks.append(block.model_copy(update={"resource": inner}))
+            elif isinstance(block, types.ResourceLink):
+                fields = ("name", "title", "description")
+                blocks.append(block.model_copy(
+                    update={f: mask(getattr(block, f)) for f in fields if getattr(block, f)}
+                ))
             else:
+                # Images, audio and binary resources pass through untouched: the gate does
+                # not read them. See DESIGN.md, section 8.
                 blocks.append(block)
         structured = res.structured_content
         if self.policy.output.mark != "off":
             structured = None  # it would bypass the wrapper
+        elif structured is not None and self.policy.output.mask_secrets:
+            structured = mask_value(structured)
         return types.CallToolResult(
             content=blocks, structured_content=structured, is_error=res.is_error
         )

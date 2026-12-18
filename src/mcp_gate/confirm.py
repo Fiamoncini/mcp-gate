@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .sanitize import mask_value
+from .sanitize import safe_for_terminal
 
 
 def canonical_args(args: dict[str, Any]) -> str:
@@ -29,15 +29,23 @@ def args_hash(tool: str, args: dict[str, Any]) -> str:
     return hashlib.sha256(f"{tool}\n{canonical_args(args)}".encode()).hexdigest()
 
 
+def show_args(args: dict[str, Any]) -> str:
+    """The exact arguments, as JSON, with every control or invisible character made visible.
+
+    Not masked: a person cannot judge a call they cannot read. Masking is for the audit
+    log and telemetry, which are kept and shipped elsewhere.
+    """
+    return safe_for_terminal(json.dumps(args, indent=2, ensure_ascii=False, sort_keys=True))
+
+
 def prompt_text(tool: str, args: dict[str, Any], preview: str | None, call_id: str) -> str:
-    shown = json.dumps(mask_value(args), indent=2, ensure_ascii=False, sort_keys=True)
     lines = [
         "mcp-gate: an AI agent wants to run a write tool.",
-        f"Tool: {tool}",
-        f"Arguments:\n{shown}",
+        f"Tool: {safe_for_terminal(tool)}",
+        f"Arguments:\n{show_args(args)}",
     ]
     if preview:
-        lines.append(f"Preview from the server (dry run):\n{preview[:1500]}")
+        lines.append(f"Preview from the server (dry run):\n{safe_for_terminal(preview[:1500])}")
     else:
         lines.append("Preview: none (this tool has no dry run)")
     lines.append(f"Call id: {call_id}")
@@ -171,7 +179,11 @@ class TokenStore:
 
     def _save(self, p: Pending) -> None:
         tmp = self._path(p.id).with_suffix(".tmp")
-        tmp.write_text(json.dumps(p.__dict__), encoding="utf-8")
+        # The file holds the exact arguments, so the person approving sees what will run.
+        # Owner only where the OS supports it.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(p.__dict__))
         os.replace(tmp, self._path(p.id))
 
     def find(self, tool: str, ahash: str) -> Pending | None:
@@ -200,10 +212,10 @@ class TokenStore:
     def create(self, tool: str, args: dict[str, Any], preview: str | None) -> Pending:
         now = time.time()
         p = Pending(
-            id=secrets.token_hex(4),
+            id=secrets.token_hex(6),
             tool=tool,
             args_hash=args_hash(tool, args),
-            args=mask_value(args),
+            args=args,
             preview=preview,
             created=now,
             expires=now + self.ttl,

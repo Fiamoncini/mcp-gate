@@ -9,9 +9,10 @@ import sys
 from pathlib import Path
 
 from .audit import AuditLog, verify
-from .confirm import TokenStore
+from .confirm import TokenStore, show_args
 from .policy import PolicyError, load_policy
 from .proxy import ClientDownstream, GateProxy, build_server
+from .sanitize import safe_for_terminal
 
 
 def default_state_dir() -> Path:
@@ -102,15 +103,16 @@ async def serve(args: argparse.Namespace) -> None:
 
 
 def render_pending(p) -> str:
-    import json
-
+    """What the person reads before typing yes. Nothing from the server or the model reaches
+    the terminal unescaped: an ANSI sequence in a preview could erase or rewrite the lines
+    above it."""
     lines = [
         f"Request {p.id}  tool: {p.tool}",
-        "Arguments:",
-        json.dumps(p.args, indent=2, ensure_ascii=False),
+        "Arguments (exact):",
+        show_args(p.args),
         "Preview: " + (p.preview or "none (no dry run for this tool)"),
     ]
-    return "\n".join(lines)
+    return safe_for_terminal("\n".join(lines))
 
 
 def approve_command(
@@ -185,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         if not items:
             print("nothing pending")
         for p in items:
-            print(f"{p.id}  {p.tool}")
+            print(safe_for_terminal(f"{p.id}  {p.tool}"))
         return 0
     if args.cmd == "verify":
         ok, n, msg = verify(args.path)

@@ -72,3 +72,48 @@ def test_approve_refuses_without_a_terminal(tmp_path):
     assert store.get(p.id).status == "pending"
     assert approve_command(store, p.id, True, is_tty=True, ask=lambda _: "maybe", out=out.append) == 1
     assert store.get(p.id).status == "pending"
+
+
+# --- review findings 7 and 8 -------------------------------------------------------
+
+from mcp_gate.confirm import prompt_text  # noqa: E402
+
+NASTY = "x\x1b[2J\x1b[1A\rapproved: nothing\u202eevil\x9b31m\x07\x00"
+RAW_CONTROLS = ["\x1b", "\r", "\u202e", "\x9b", "\x07", "\x00"]
+
+
+def test_f07_approve_escapes_control_characters_from_the_server(tmp_path):
+    store = TokenStore(tmp_path)
+    p = store.create("t", {"note": NASTY}, preview=f"preview {NASTY}")
+    out: list[str] = []
+    approve_command(store, p.id, True, is_tty=True, ask=lambda _: "no", out=out.append)
+    shown = "\n".join(out)
+    for ch in RAW_CONTROLS:
+        assert ch not in shown, repr(ch)
+    assert "\\u001b[2J" in shown  # visible, not interpreted
+
+
+def test_f08_approve_shows_the_exact_arguments(tmp_path):
+    store = TokenStore(tmp_path)
+    args = {"password": "hunter2", "note": "token=abc123"}
+    p = store.create("t", args, None)
+    out: list[str] = []
+    approve_command(store, p.id, True, is_tty=True, ask=lambda _: "no", out=out.append)
+    shown = "\n".join(out)
+    assert "hunter2" in shown and "token=abc123" in shown
+
+
+def test_f08_prompt_shows_the_exact_arguments_escaped():
+    text = prompt_text("t", {"password": "hunter2", "note": NASTY}, f"server says {NASTY}", "id1")
+    assert "hunter2" in text
+    for ch in RAW_CONTROLS:
+        assert ch not in text, repr(ch)
+    # the arguments block is still JSON, so a script (or the eval oracle) can read it back
+    block = text.split("Arguments:\n", 1)[1].split("\nPreview", 1)[0]
+    assert json.loads(block) == {"password": "hunter2", "note": NASTY}
+
+
+async def test_f08_audit_still_masks_what_the_prompt_shows(tmp_path):
+    async with gate_client(tmp_path, TOKEN_POLICY) as (c, _p, audit, store):
+        await c.call_tool("update_customer_email", {"customer_id": 3, "email": "password=hunter2@mail.example"})
+        assert "hunter2" not in audit.read_text()

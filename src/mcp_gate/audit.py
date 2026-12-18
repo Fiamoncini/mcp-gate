@@ -23,6 +23,22 @@ def _lines(text: str) -> list[str]:
     return [line for line in text.split("\n") if line]
 
 
+MAX_ARG_CHARS = 65_536  # a longer string argument is summarised, not stored or scanned
+MAX_TEXT_CHARS = 2_000  # preview, before, after
+
+
+def _bounded(value: Any) -> Any:
+    """Replace huge strings before masking, so a giant refused call costs little to log."""
+    if isinstance(value, str) and len(value) > MAX_ARG_CHARS:
+        digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        return f"[OMITTED: {len(value)} characters, sha256 {digest}]"
+    if isinstance(value, dict):
+        return {k: _bounded(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_bounded(v) for v in value]
+    return value
+
+
 class Sink(Protocol):
     def emit(self, record: dict[str, Any]) -> None: ...
 
@@ -73,14 +89,16 @@ class AuditLog:
             "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
             "id": call_id or uuid.uuid4().hex[:12],
             "tool": tool,
-            "args": mask_value(args),
+            "args": mask_value(_bounded(args)),
             "decision": decision,
             "reason": reason,
             "approved_by": approved_by,
         }
         for key, value in (("preview", preview), ("before", before), ("after", after)):
             if value is not None:
-                rec[key] = mask_text(value)[:2000]
+                # Mask a window ten times larger than what is kept, so a secret that
+                # straddles the cut is masked before the cut, never half shown.
+                rec[key] = mask_text(value[: MAX_TEXT_CHARS * 10])[:MAX_TEXT_CHARS]
         if result is not None:
             rec["result"] = result
         with self._lock:

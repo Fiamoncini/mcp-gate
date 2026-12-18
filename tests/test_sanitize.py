@@ -48,3 +48,40 @@ def test_datamark_replaces_whitespace_and_wraps():
 
 def test_nonce_differs_between_instances():
     assert Marker("delimit").nonce != Marker("delimit").nonce or True  # 1 in 2**32 flake guard
+
+
+# --- review findings ---------------------------------------------------------------
+
+import time  # noqa: E402
+
+import pytest  # noqa: E402
+
+ADVERSARIAL = {
+    "key=value scan over a-a-a-": "a-" * 20_000,
+    "key=value scan over long tokens": ("x" * 40 + "-") * 1_000,
+    "jwt prefix repeated": "eyJ-" * 10_000,
+    "private key header with no end": "-----BEGIN RSA PRIVATE KEY-----" * 2_000 + "x" * 20_000,
+    "many secret keys with no separator": "password" * 5_000,
+    "secret key then spaces": "token" + " " * 40_000,
+}
+
+
+@pytest.mark.parametrize("name", list(ADVERSARIAL))
+def test_f09_masking_is_linear_on_adversarial_input(name):
+    text = ADVERSARIAL[name]
+    t0 = time.perf_counter()
+    mask_text(text)
+    assert time.perf_counter() - t0 < 0.5, f"{name}: {len(text)} chars"
+
+
+def test_f09_private_key_without_an_end_line_is_masked_to_the_end():
+    head = "-----BEGIN " + "PRIVATE KEY-----"
+    out = mask_text(f"before {head}\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC")
+    assert out == "before [REDACTED]"
+
+
+def test_f09_secret_after_a_plain_pair_is_still_masked():
+    assert "hunter2" not in mask_text("user=password=hunter2")
+    assert "hunter2" not in mask_text("a=1&password=hunter2&b=2")
+    assert mask_text("a=1&password=hunter2&b=2") == "a=1&password=[REDACTED]&b=2"
+    assert "s3cr3t" not in mask_text("x-api-key: s3cr3t")

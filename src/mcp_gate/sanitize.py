@@ -12,27 +12,53 @@ from typing import Any
 
 REDACTED = "[REDACTED]"
 
+# Every pattern here runs on text an attacker may control, inside the event loop, so each
+# one must run in linear time. Starts are anchored to the beginning of a token with a
+# lookbehind, and quantifiers that cannot need to give characters back are possessive.
+_TOKEN = r"A-Za-z0-9_\-"
 _SECRET_PATTERNS = [
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+    # A header with no END line masks to the end of the text: a cut-off key is still a key,
+    # and matching to the end keeps the scan linear when there are many headers.
+    re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S
+    ),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
-    re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_\-]{20,}"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}"),
-    re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"),
-    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]{16,}"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}+\b"),
+    re.compile(rf"(?<![{_TOKEN}])sk-(?:ant-)?[{_TOKEN}]{{20,}}+"),
+    re.compile(r"(?<![A-Za-z0-9\-])xox[abprs]-[A-Za-z0-9\-]{10,}+"),
+    re.compile(rf"(?<![{_TOKEN}])eyJ[{_TOKEN}]{{8,}}+\.eyJ[{_TOKEN}]{{8,}}+\.[{_TOKEN}]{{8,}}+"),
+    re.compile(r"(?i)\bbearer\s++[A-Za-z0-9._~+/=\-]{16,}+"),
 ]
-# key=value or key: value, where the key name suggests a secret
-_KV = re.compile(
-    r"(?i)\b([A-Za-z0-9_\-]*(?:password|passwd|secret|token|api[_\-]?key|authorization)"
-    r"[A-Za-z0-9_\-]*)([\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&]+)"
+# key=value or key: value. The pattern finds any pair, and the code below decides whether
+# the key name suggests a secret. A single regex with the keyword in the middle of the
+# key ([...]*password[...]*) backtracks quadratically on long runs of key characters.
+_PAIR = re.compile(
+    rf"(?<![{_TOKEN}])([{_TOKEN}]++)([\"']?\s*+[:=]\s*+)(\"[^\"]*+\"|'[^']*+'|[^\s,;&]++)"
 )
 _SECRET_KEY = re.compile(r"(?i)(password|passwd|secret|token|api[_\-]?key|authorization|credential)")
+
+
+def _mask_pairs(text: str) -> str:
+    out: list[str] = []
+    pos = last = 0
+    while True:
+        m = _PAIR.search(text, pos)
+        if m is None:
+            break
+        if _SECRET_KEY.search(m.group(1)):
+            out.append(text[last : m.start(3)])
+            out.append(REDACTED)
+            last = pos = m.end()
+        else:
+            pos = m.end(2)  # the value may itself start a pair: user=password=x
+    out.append(text[last:])
+    return "".join(out)
 
 
 def mask_text(text: str) -> str:
     for pattern in _SECRET_PATTERNS:
         text = pattern.sub(REDACTED, text)
-    return _KV.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
+    return _mask_pairs(text)
 
 
 def mask_value(value: Any) -> Any:

@@ -121,3 +121,14 @@ def test_f10_startup_warns_loudly_when_audit_is_off():
     warnings = startup_warnings(parse_policy({}), audit_path=None, host="127.0.0.1", transport="stdio")
     assert any("AUDIT LOG IS OFF" in w for w in warnings)
     assert startup_warnings(parse_policy({}), audit_path="a.jsonl", host="127.0.0.1", transport="stdio") == []
+
+
+def test_f09_a_huge_refused_argument_is_logged_quickly_and_briefly(tmp_path):
+    import time
+
+    p = tmp_path / "a.jsonl"
+    t0 = time.perf_counter()
+    AuditLog(p).record(tool="t", args={"body": "a-" * 5_000_000}, decision="deny")
+    assert time.perf_counter() - t0 < 1.0
+    rec = json.loads(p.read_text())
+    assert rec["args"]["body"].startswith("[OMITTED: 10000000 characters")

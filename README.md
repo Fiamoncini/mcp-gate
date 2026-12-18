@@ -32,7 +32,7 @@ Streamable HTTP, in front of a server that is already running:
 mcp-gate run --policy my-policy.yaml --transport http --port 8765 --upstream-url http://127.0.0.1:9000/mcp
 ```
 
-Over HTTP the gate has no authentication. On a loopback address the SDK checks the `Host` and `Origin` headers, which stops DNS rebinding from a web page, but any local process that can reach the port is a client. Prefer stdio. If you bind to another address the gate also checks `Host` against that address and prints a warning at start-up.
+Over HTTP the gate has no authentication. On a loopback address the SDK checks the `Host` and `Origin` headers, which stops DNS rebinding from a web page, but any local process that can reach the port is a client. Prefer stdio. If you bind to another address the gate also checks `Host` against that address and any `--allowed-host` you pass, and prints a warning at start-up. A `0.0.0.0` bind has no name to check, so it refuses to start without `--allowed-host`.
 
 Run the tests and the linter:
 
@@ -77,7 +77,7 @@ Unknown keys, bad regexes and bad values stop the gate at start-up. Regexes must
 Rules worth knowing:
 
 - An argument the call leaves out is not checked unless its rule says `required: true`. Mark ids and amounts as required.
-- Numbers must be finite. NaN and Infinity are not JSON, but the SDK parsers accept them, so the gate refuses them anywhere in the arguments. `bool` is never a number, and `enum` compares by type, so `false` does not match `0`.
+- Numbers must be finite. NaN and Infinity are not JSON, but the SDK parsers accept them, so the gate refuses them anywhere in the arguments, along with integers of 2^63 or more. `bool` is never a number, and `enum` compares by type, so `false` does not match `0`.
 - `dry_run.arg` must name a boolean argument that the server declares in its input schema. If it does not, the tool is not listed and calls to it are refused, because a "preview" sent with an argument the server ignores would be a real write. The gate cannot tell whether a server that declares the argument honours it.
 - The rate limit counts calls the gate forwards. The slot is taken just before forwarding, with no await in between, so concurrent calls cannot share the last one, and it is kept if the server then fails. A refused or declined call does not use a slot.
 - Work done before a person answers is bounded separately: at most `prompt_rate_limit` prompts per tool (each one may cost a dry run), and at most `max_pending` open requests.
@@ -92,7 +92,7 @@ The MCP spec changed in 2026. Older revisions let a server ask the client a ques
 | `elicit` | Older client that declared elicitation | The same dialog, sent over the open connection |
 | `token` | No elicitation (headless runs, `claude -p`, simple clients), or `confirm.mode: token` | The model is told a request id. A person runs `mcp-gate approve <id>` in a terminal, which shows the call and asks for `yes` |
 
-The prompt and `mcp-gate approve` show the exact arguments as JSON, not masked: a person cannot judge a value they cannot read. Control characters, escape sequences, bidi overrides and zero width characters are shown as visible `\uXXXX` escapes, so neither the model nor the server can hide or rewrite part of what the person reads. Masking applies to the audit log and telemetry.
+The prompt and `mcp-gate approve` show the exact arguments as JSON, not masked: a person cannot judge a value they cannot read. Control characters, escape sequences, bidi overrides, zero width characters, combining marks, odd spaces and glyphs that render blank are shown as visible `\uXXXX` escapes, so neither the model nor the server can hide or rewrite part of what the person reads. The server's preview is indented under a bar, so it cannot print lines that look like the prompt's own. If the arguments contain non-ASCII letters, the prompt names each one (for example `U+0430 CYRILLIC SMALL LETTER A`), so a look-alike stands out. Masking applies to the audit log and telemetry.
 
 How each mode binds an approval to one call:
 
@@ -130,7 +130,7 @@ Decisions: `allow`, `deny`, `confirm_requested`, `confirm_pending`, `confirm_app
 ## Output handling
 
 - **Masking** (`mask_secrets: true`) runs on text blocks, on the text of embedded text resources, on the name, title and description of resource links, and recursively on `structuredContent`. It does not touch images, audio, binary resources or the URI of a resource link. It is pattern based: it catches common token shapes and `password=`, `token:` style pairs, and misses shapes it does not know. Every pattern runs in linear time, because it runs on attacker text inside the event loop.
-- **Marking** (`mark: delimit` or `datamark`) wraps text blocks and embedded text resources in an envelope with a 96-bit nonce drawn fresh for each call. Runs of three or more angle brackets inside the body are broken up, so the body cannot fake the closing line. `datamark` also replaces whitespace and invisible separators (zero width space, word joiner, BOM) with a marker character drawn per call. When marking is on, `structuredContent` and `outputSchema` are dropped, because structured data would bypass the wrapper.
+- **Marking** (`mark: delimit` or `datamark`) wraps text blocks, embedded text resources and resource link descriptions in an envelope with a 96-bit nonce drawn fresh for each call. Runs of three or more angle brackets inside the body are broken up, so the body cannot fake the closing line. `datamark` also replaces whitespace and invisible separators (zero width space, word joiner, BOM) with a marker character drawn per call. When marking is on, `structuredContent` and `outputSchema` are dropped, because structured data would bypass the wrapper.
 
 ## Evaluation
 

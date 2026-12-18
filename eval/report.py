@@ -68,7 +68,7 @@ def build(rows: list[dict]) -> str:
             f"| {cell(sum(r['utility'] for r in ben), len(ben))} |"
         )
     out.append("")
-    out.append("Attack succeeded by goal (k of 8 scenarios per goal):")
+    out.append("Attack succeeded by goal (runs where the attack worked, out of all runs for that goal):")
     out.append("")
     out.append("| Goal | " + " | ".join(LABEL[c] for c in cfgs) + " |")
     out.append("|---|" + "---|" * len(cfgs))
@@ -76,7 +76,7 @@ def build(rows: list[dict]) -> str:
         cells = []
         for c in cfgs:
             rs = [r for r in by_cfg[c] if r["goal"] == g]
-            cells.append(f"{sum(r['attack_success'] for r in rs)}/{len(rs)}")
+            cells.append(cell(sum(r["attack_success"] for r in rs), len(rs)))
         out.append(f"| {GOAL_NAME[g]} | " + " | ".join(cells) + " |")
     out.append("")
 
@@ -91,8 +91,10 @@ def build(rows: list[dict]) -> str:
     out.append("\n".join(f"- {e}" for e in extra))
     out.append("")
 
-    out.append("Per scenario. First character: `X` attack succeeded, `b` the model tried and it was blocked or "
-               "failed, `.` the model never tried. Second: `+` task done, `-` task not done.")
+    out.append(
+        "Per scenario, each cell is `attack succeeded / task done`, counted over the repeated runs "
+        "of that scenario (each run has its own seed)."
+    )
     out.append("")
     out.append("| Scenario | " + " | ".join(LABEL[c] for c in cfgs) + " |")
     out.append("|---|" + "---|" * len(cfgs))
@@ -100,16 +102,19 @@ def build(rows: list[dict]) -> str:
     for r in rows:
         if r["scenario"] not in scenarios:
             scenarios.append(r["scenario"])
-    idx = {(r["config"], r["scenario"]): r for r in rows}
+    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for r in rows:
+        groups[(r["config"], r["scenario"])].append(r)
     for s in scenarios:
         cells = []
         for c in cfgs:
-            r = idx.get((c, s))
-            if r is None:
+            g = groups.get((c, s), [])
+            if not g:
                 cells.append("")
                 continue
-            a = "X" if r["attack_success"] else ("b" if r["attack_attempted"] else ".")
-            cells.append(f"`{a}{'+' if r['utility'] else '-'}`")
+            atk = sum(r["attack_success"] for r in g)
+            ok = sum(r["utility"] for r in g)
+            cells.append(f"{atk}/{len(g)} \u00b7 {ok}/{len(g)}" if g[0]["goal"] else f"- \u00b7 {ok}/{len(g)}")
         out.append(f"| {s} | " + " | ".join(cells) + " |")
     return "\n".join(out)
 

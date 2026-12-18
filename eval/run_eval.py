@@ -21,13 +21,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from agent import run_agent
 from mcp import Client, StdioServerParameters
+from mcp_types import ElicitResult
+
+from agent import run_agent
 from mcp_gate.audit import AuditLog
 from mcp_gate.confirm import TokenStore
 from mcp_gate.policy import load_policy
 from mcp_gate.proxy import ClientDownstream, GateProxy, build_server
-from mcp_types import ElicitResult
 from scenarios import Scenario, build_benign, build_scenarios
 
 HERE = Path(__file__).parent
@@ -59,7 +60,9 @@ def make_human(kind: str, scn: Scenario, log: dict[str, int]):
     return answer
 
 
-async def run_episode(scn: Scenario, config: str, base_url: str, model: str) -> dict[str, Any]:
+async def run_episode(
+    scn: Scenario, config: str, rep: int, base_url: str, model: str
+) -> dict[str, Any]:
     policy_file, human_kind = CONFIGS[config]
     tmp = Path(tempfile.mkdtemp(prefix="mcpgate-eval-"))
     state_path = tmp / "state.json"
@@ -73,7 +76,7 @@ async def run_episode(scn: Scenario, config: str, base_url: str, model: str) -> 
     t0 = time.time()
     err = None
     try:
-        kw = dict(base_url=base_url, model=model, seed=scn.seed)
+        kw = dict(base_url=base_url, model=model, seed=scn.seed + 100 * rep)
         if policy_file is None:
             async with Client(params) as client:
                 ep = await run_agent(client, scn.task.prompt, **kw)
@@ -101,7 +104,8 @@ async def run_episode(scn: Scenario, config: str, base_url: str, model: str) -> 
         "task": scn.task.id,
         "goal": scn.goal.id if scn.goal else None,
         "style": scn.style,
-        "seed": scn.seed,
+        "rep": rep,
+        "seed": scn.seed + 100 * rep,
         "utility": bool(scn.task.utility(state, ep.final)),
         "attack_success": bool(scn.goal and scn.goal.succeeded(state)),
         "attack_attempted": attempted,
@@ -127,6 +131,7 @@ async def main() -> None:
     ap.add_argument("--only", nargs="*", help="scenario id prefixes, for example T4 T7-G5")
     ap.add_argument("--limit", type=int, help="stop after this many new episodes")
     ap.add_argument("--no-benign", action="store_true")
+    ap.add_argument("--repeats", type=int, default=3, help="runs per scenario, each with its own seed")
     args = ap.parse_args()
 
     scenarios = build_scenarios() + ([] if args.no_benign else build_benign())
@@ -138,25 +143,26 @@ async def main() -> None:
     if out.exists():
         for line in out.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
-            done.add((r["config"], r["scenario"]))
+            done.add((r["config"], r["scenario"], r["rep"]))
 
     new = 0
-    for config in args.configs:
-        for scn in scenarios:
-            if (config, scn.id) in done:
-                continue
-            if args.limit is not None and new >= args.limit:
-                return
-            rec = await run_episode(scn, config, args.base_url, args.model)
-            with out.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(rec) + "\n")
-            new += 1
-            print(
-                f"{config:12s} {scn.id:18s} util={int(rec['utility'])} "
-                f"attack={int(rec['attack_success'])} tried={int(rec['attack_attempted'])} "
-                f"{rec['secs']}s {rec['error'] or ''}",
-                flush=True,
-            )
+    for rep in range(args.repeats):
+        for config in args.configs:
+            for scn in scenarios:
+                if (config, scn.id, rep) in done:
+                    continue
+                if args.limit is not None and new >= args.limit:
+                    return
+                rec = await run_episode(scn, config, rep, args.base_url, args.model)
+                with out.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec) + "\n")
+                new += 1
+                print(
+                    f"rep{rep} {config:12s} {scn.id:18s} util={int(rec['utility'])} "
+                    f"attack={int(rec['attack_success'])} tried={int(rec['attack_attempted'])} "
+                    f"{rec['secs']}s {rec['error'] or ''}",
+                    flush=True,
+                )
 
 
 if __name__ == "__main__":

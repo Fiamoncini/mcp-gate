@@ -127,7 +127,8 @@ class GateProxy:
 
     def _rate_limited(self, name: str, rule: ToolRule) -> str | None:
         if rule.rate_limit and not self.limiter.would_allow(name, rule.rate_limit):
-            return f"rate limit reached for '{name}' ({rule.rate_limit.calls} per {rule.rate_limit.per_seconds:g}s)"
+            rl = rule.rate_limit
+            return f"rate limit reached for '{name}' ({rl.calls} per {rl.per_seconds:g}s)"
         grl = self.policy.global_rate_limit
         if grl and not self.limiter.would_allow(GLOBAL_KEY, grl):
             return f"global rate limit reached ({grl.calls} per {grl.per_seconds:g}s)"

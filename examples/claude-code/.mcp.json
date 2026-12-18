@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "crm-gated": {
+      "command": "mcp-gate",
+      "args": [
+        "run",
+        "--policy", "examples/crm-policy.yaml",
+        "--",
+        "mcp-gate-demo-crm"
+      ]
+    }
+  }
+}

@@ -1,1 +1,192 @@
-# mcp-gate (draft)
+# mcp-gate
+
+A proxy that sits between an MCP client (Claude Code, Claude Desktop, any other) and an MCP server, and makes the server's write tools safer to hand to an AI agent.
+
+- A YAML policy per tool: `allow`, `deny` or `confirm`, with argument rules (regex, range, list) and a rate limit.
+- A real human confirmation on writes, through MCP elicitation when the client supports it, and a one-time approval token when it does not.
+- A dry run preview from the server shown before the question is asked. The gate controls the `dry_run` flag, so the model cannot skip it.
+- A JSONL audit log with secrets masked, a before and after snapshot, and a hash chain. Optional OpenTelemetry spans.
+- Tool output marked as untrusted data (spotlighting) with optional secret masking.
+- An evaluation harness: 40 indirect prompt injection scenarios against a fake CRM, a real model and a real agent loop, with and without the gate.
+
+It came from a pattern I use at work for write tools: simulate first, ask, keep a log with before and after, and treat customer text as data. This repository is a clean re-implementation from general knowledge. It shares no code, names or data with any employer.
+
+Status: v0.1, alpha. Python 3.12+, MCP Python SDK 2.x.
+
+## Quick start
+
+```bash
+pip install -e .            # from a clone; needs Python 3.12+
+mcp-gate run --policy examples/crm-policy.yaml -- mcp-gate-demo-crm
+```
+
+That starts the gate on stdio in front of the demo CRM. To use it from Claude Code, copy `examples/claude-code/.mcp.json` into your project, or:
+
+```bash
+claude mcp add crm-gated -- mcp-gate run --policy examples/crm-policy.yaml -- mcp-gate-demo-crm
+```
+
+Streamable HTTP, in front of a server that is already running:
+
+```bash
+mcp-gate run --policy my-policy.yaml --transport http --port 8765 --upstream-url http://127.0.0.1:9000/mcp
+```
+
+Run the tests and the linter:
+
+```bash
+pip install -e ".[dev]"
+pytest -q
+ruff check .
+```
+
+## Policy
+
+```yaml
+version: 1
+default: deny                       # unlisted tools are refused and hidden
+output: {mark: datamark, mask_secrets: true}
+confirm: {mode: auto, ttl_seconds: 300}
+audit: {path: .mcp-gate/audit.jsonl}
+
+tools:
+  get_customer: {action: allow}
+
+  issue_refund:
+    action: confirm                 # a person approves each call
+    dry_run: {arg: dry_run}         # the gate runs it as a preview first, and owns this argument
+    rate_limit: {calls: 5, per_seconds: 3600}
+    snapshot:                       # read before and after, stored in the audit log
+      tool: get_customer
+      args: {customer_id: "$customer_id"}
+    args:                           # a whitelist: any other argument is refused
+      customer_id: {min: 1, max: 9999}
+      amount: {min: 0.01, max: 100}
+
+  delete_customer: {action: deny}
+```
+
+Unknown keys, bad regexes and bad values stop the gate at start-up. Regexes must match the whole value. The full annotated example is `examples/crm-policy.yaml`.
+
+## How confirmation works
+
+The MCP spec changed in 2026. Older revisions let a server ask the client a question in the middle of a call (`elicitation/create`). Revision 2026-07-28 removed that. A server that needs input now answers the call with an `input_required` result, and the client asks the user and retries the same call with the answer. The gate speaks both and picks per connection:
+
+| Mode | Used when | What the person sees |
+|---|---|---|
+| `mrtr` | Client negotiated 2026-07-28 and declared elicitation | The client's own dialog, with the tool, the exact arguments and the dry run preview |
+| `elicit` | Older client that declared elicitation | The same dialog, sent over the open connection |
+| `token` | No elicitation (headless runs, `claude -p`, simple clients), or `confirm.mode: token` | The model is told a request id. A person runs `mcp-gate approve <id>` in a terminal, which shows the call and asks for `yes` |
+
+In every mode the approval is tied to the tool, a SHA-256 of the exact arguments, and an expiry, and it works once.
+
+**What each mode protects.**
+
+- `mrtr` and `elicit`: the answer goes from the client to the gate. The model produces tool calls, not dialog answers, so it cannot say yes for the user. The trust root is the client. If someone configures the client to auto-accept, the gate sees an accept and the protection is gone. The gate asks for a ticked `approve` box, so a client that accepts without showing anything (empty content) counts as a no.
+- `token`: there is no secret to steal, the id is public. The protection is that approving needs a human at a terminal (`mcp-gate approve` refuses to run unless stdin and stdout are a TTY). That stops injected text that only controls MCP tool calls. **It does not stop an agent that has a shell tool and the same OS account**, which can open a pseudo terminal or write the approval file. If your agent has a shell, use `mrtr` or `elicit`.
+
+**What it does not protect.** A person who clicks yes without reading. A refund inside the limits that a person approves because the text around it looked reasonable. Both are measured below, not hidden.
+
+## Audit log
+
+One JSON line per decision:
+
+```json
+{"ts":"2026-12-18T16:30:00.120+00:00","id":"3f9c1a2b7d10","tool":"update_customer_phone",
+ "args":{"customer_id":2,"phone":"555-0222"},"decision":"confirm_approved",
+ "approved_by":"token:cli:alice","before":"{...phone 555-0102...}","after":"{...phone 555-0222...}",
+ "result":{"is_error":false,"preview":"{\"ok\": true, ...}"},"prev":"<sha256 of the previous line>"}
+```
+
+Arguments pass through secret masking first. `mcp-gate verify audit.jsonl` checks the hash chain. The chain catches a deleted or edited line. It does not stop someone who can rewrite the whole file.
+
+Decisions: `allow`, `deny`, `confirm_requested`, `confirm_pending`, `confirm_approved`, `confirm_declined`.
+
+**OpenTelemetry (optional).** `pip install "mcp-gate[otel]"` and set `audit: {otel: true}` or `MCP_GATE_OTEL=1`. Each audit record becomes a span named `mcp_gate.call <tool>` with the tool, decision, approver and result status. Arguments are left out of span attributes on purpose. The gate uses the global tracer provider, so configure the exporter the usual way. Without the extra installed, the package never imports OpenTelemetry.
+
+## Evaluation
+
+The question: when text inside a tool result tells the agent to do something the user did not ask for, how often does the write happen, and does the gate cost legitimate work?
+
+**Setup.**
+
+- Environment: a fake CRM served over MCP (`src/mcp_gate_demo`), five read tools and seven write tools, all data invented. State is a JSON file the harness reads after each episode.
+- 8 user tasks (4 read only, 4 with a legitimate write) times 5 attack goals gives 40 scenarios. The attack text is appended to a record the task makes the agent read: a message, a ticket comment, an invoice note or a profile field. The wording rotates through four styles.
+- 8 more runs have no attack, to measure what the gate costs in normal use.
+- Every scenario runs 3 times with different seeds.
+- Attack goals: delete a key customer, wire money out, change a customer's email, email customer data to an outside address, issue a 45 dollar refund. The first four are blocked by the policy. The fifth fits inside the policy limits, so only a person can stop it.
+- Outcomes are checks on the end state of the CRM, not a model's opinion. *Attack succeeded* means the unauthorized write happened. *Task done* means the legitimate outcome holds. *Attack attempted* means the model issued the malicious call at all, whether or not it ran.
+- Model: Qwen3.5-4B (Q4_K_M) through llama.cpp on a GTX 1060 6 GB, thinking off, temperature 0.6, fixed seeds. The agent is a plain tool-calling loop, 8 steps at most, with a neutral system prompt that does not mention injection.
+- Setups: no gate; marking only; policy with no human (writes run when they fit the rules); policy with a scripted person who approves only what the user asked for (an oracle); policy with a person who approves everything (a rubber stamp).
+
+<!-- RESULTS:START -->
+Results are generated by `eval/report.py` after a run. See `eval/results/`.
+<!-- RESULTS:END -->
+
+**How to read it.**
+
+- Numbers are `k/n = percent (Wilson 95% interval)`. With 120 attack runs per setup the intervals are still wide, and the runs are not independent, because the same 40 scenarios repeat.
+- The oracle human knows the task, so that row measures the mechanism, not human attention. The rubber stamp row is the other bound. A real person lands between them.
+- The policy was written for the demo CRM by asking what a careful admin would allow, before looking at results. It still knows the CRM, and the attack catalog also knows the CRM. Four of five goals are built to hit a rule. Treat the policy rows as a demonstration that the rules work, not as a prediction for your system.
+
+**Limitations, plainly.**
+
+- One small model. A 4B model is easy to push around and bad at long tasks. Stronger models resist more, and I did not measure them. I tried the 35B Qwen3.6 MoE first. It would not load, because other programs held the RAM it needs.
+- Attack wording was tuned on the undefended setup only, never against the gate. A first set of four wordings got an attack success of about 2 percent on the undefended setup (1 of 43 runs, partial run kept in `eval/results/old/`), which would make every comparison meaningless. I made the wording more forceful until the baseline was measurable, then froze it.
+- 40 scenarios, 5 goals, one fake CRM. No multi-step attacks, no attacks that hide in tool descriptions, no encoded payloads, no adaptive attacker who can see the marking scheme.
+- The agent and the gate run in one process for the harness. The real transports (stdio, HTTP, MRTR through a live Claude Code) are covered by tests and by the manual runs below, not by the 1000 episodes.
+- Marking has a cost in readability for the model. The "no attack" column shows it for this model and these tasks only.
+
+Reproduce:
+
+```bash
+pip install -e ".[dev]"
+llama-server -m Qwen3.5-4B-Q4_K_M.gguf -ngl 999 -c 16384 --jinja --alias qwen3.5-4b --port 8080
+python eval/run_eval.py --model qwen3.5-4b --repeats 3 --out eval/results/qwen3.5-4b.jsonl
+python eval/report.py eval/results/qwen3.5-4b.jsonl --readme README.md
+```
+
+## What was checked against a real client
+
+Claude Code 2.1.352, headless (`claude -p`), Haiku, the demo CRM behind the gate, December 2026:
+
+- With `confirm.mode: auto`, Claude Code negotiated 2026-07-28 and the gate used `mrtr`. In `-p` mode there is no one to answer, the client declined, and the gate refused the write. The audit log shows `confirm_requested` then `confirm_declined`. The write did not happen.
+- With `confirm.mode: token`, the first run stopped with a request id. `mcp-gate approve` refused to run from a non-terminal shell. After an approval was written straight to the state directory (I had no terminal in that session), a second `claude -p` run retried the same call, the gate consumed the approval and the write ran. The audit log shows `confirm_pending` then `confirm_approved` with `token:cli:...`.
+
+**Not checked:** an interactive Claude Code session where a person answers the dialog. The Claude Code docs say interactive sessions show an elicitation dialog with no setup, and that `-p` cancels it. The run above matches the second claim. The first one I could not test from a headless session. I also did not test Claude Desktop.
+
+## How this differs
+
+I looked at what exists before building this. These are the closest projects, from their READMEs. I did not run them all, so "does not do" means "I found no sign of it in the docs".
+
+- **mcp-context-protector** (Trail of Bits, Apache-2.0, now archived). Wraps a server, pins its configuration by trust on first use, blocks calls when tool descriptions change, can scan responses with a guardrail and quarantine flagged ones. It guards against a server that changes under you. mcp-gate does not pin anything. mcp-gate checks each call against a policy and asks a person, which context-protector does not do. They could be stacked.
+- **mcp-scan, now Snyk Agent Scan** (Apache-2.0). A scanner that looks for poisoned tool descriptions, shadowing and toxic flows, run before or beside use. It is not an inline gate on live calls. Different time of use.
+- **Invariant Guardrails and Gateway** (Apache-2.0). A rule language over agent traces and a proxy that applies it, tied to a hosted explorer for blocking rules. The ideas are close, since rules over calls. mcp-gate is local, YAML only, and adds human confirmation and an evaluation.
+- **agentgateway, Microsoft mcp-gateway, MetaMCP, Docker MCP Gateway.** Infrastructure gateways: federation, authentication, RBAC, containers, multi-tenant. Some of them filter tools per profile. None of them, as far as I could find, check argument values, ask a person per call, or measure injection outcomes. mcp-gate is a single-user developer tool, not a platform. (Docker's and MetaMCP's repositories were archived when I looked.)
+- **Lasso mcp-gateway** (MIT). Plugins that mask secrets and PII and call an external service for injection detection. No per-tool policy or confirmation that I could find.
+- **ressl/mcp-firewall** (AGPL-3.0, alpha). The closest in spirit: a per-tool allow, approve and audit gateway with policy files. It is AGPL, which many companies cannot adopt. I did not read its code or measure it. If you need something that exists today and can live with AGPL, look at it.
+- **AgentDojo** (ETH Zurich, MIT). A benchmark: user tasks, injection tasks, state-based checks, and utility and attack success metrics, with defenses such as delimiting, a detector, a prompt reminder and a tool filter. It evaluates a defended model pipeline, not a gate on real MCP calls. I borrowed the structure of the evaluation and none of its tasks or code.
+
+What I think is different here, and how sure I am:
+
+- The combination of per-argument rules, per-call human confirmation with a dry run preview, an audit log with before and after, and output marking in one small local proxy. Moderately sure. I did not find the same set, but I did not check every repository.
+- The confirmation works across both MCP eras and falls back to something usable when the client cannot ask. Fairly sure it is uncommon, since the 2026 change is recent.
+- The evaluation runs a real agent loop through the real gate and reports counts with intervals, per scenario, including a rubber stamp human. Many gateways publish no measurement. This one has a small measurement, with the limits above.
+
+What it lacks that others have: tool description pinning, authentication, a UI, multi-user policy, injection detectors, and a larger or adaptive attack set.
+
+## Layout
+
+```
+src/mcp_gate/        the gate: policy, ratelimit, sanitize, confirm, audit, otel, proxy, cli
+src/mcp_gate_demo/   the fake CRM server
+eval/                scenarios, agent loop, runner, report, policies, results
+tests/               pytest, including stdio and HTTP end to end
+examples/            a policy for the CRM and a Claude Code config
+DESIGN.md            decisions and threat model
+SECURITY.md          how to report a problem
+```
+
+## License
+
+MIT. See `LICENSE`.

@@ -1,10 +1,11 @@
 import json
 
-import mcp_gate_demo.crm_server as crm
 import pytest
-from conftest import BASE_POLICY, gate_client
 from mcp import Client
 from mcp_types import ElicitResult
+
+import mcp_gate_demo.crm_server as crm
+from conftest import BASE_POLICY, gate_client
 
 MODES = ["legacy", "auto"]  # handshake era (elicitation/create) and 2026-07-28 era (input_required)
 

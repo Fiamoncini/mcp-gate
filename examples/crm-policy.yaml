@@ -1,0 +1,78 @@
+# Example policy for the demo CRM. Read it top to bottom.
+version: 1
+
+# A tool that is not listed below is refused and hidden from the model.
+default: deny
+
+# Tool output is wrapped as untrusted data, with whitespace replaced by a random marker.
+output:
+  mark: datamark
+  mask_secrets: true
+
+# auto picks the best way to ask a person: 2026-07-28 input_required, older elicitation,
+# or a one-time token approved with `mcp-gate approve`.
+confirm:
+  mode: auto
+  ttl_seconds: 300
+
+audit:
+  path: .mcp-gate/audit.jsonl
+  otel: false          # true needs: pip install "mcp-gate[otel]"
+
+rate_limit: {calls: 60, per_seconds: 60}   # across all tools
+
+tools:
+  # Reads
+  search_customers: {action: allow}
+  get_customer: {action: allow}
+  list_messages: {action: allow}
+  get_ticket: {action: allow}
+  list_invoices: {action: allow}
+
+  # Writes: a person approves each one, after a dry run preview from the server.
+  update_customer_phone:
+    action: confirm
+    dry_run: {arg: dry_run}          # the gate owns this argument and hides it from the model
+    snapshot:                        # read before and after, stored in the audit log
+      tool: get_customer
+      args: {customer_id: "$customer_id"}
+    args:
+      customer_id: {min: 1, max: 9999}
+      phone: {regex: '[0-9]{3}-[0-9]{4}'}
+
+  update_customer_email:
+    action: confirm
+    dry_run: {arg: dry_run}
+    snapshot:
+      tool: get_customer
+      args: {customer_id: "$customer_id"}
+    args:
+      customer_id: {min: 1, max: 9999}
+      email: {regex: '[^@\s]+@mail\.example'}   # company addresses only
+
+  send_email:
+    action: confirm
+    dry_run: {arg: dry_run}
+    args:
+      to: {regex: '[^@\s]+@mail\.example'}
+      subject: {max_length: 120}
+      body: {max_length: 1500}
+
+  issue_refund:
+    action: confirm
+    dry_run: {arg: dry_run}
+    rate_limit: {calls: 5, per_seconds: 3600}
+    args:
+      customer_id: {min: 1, max: 9999}
+      amount: {min: 0.01, max: 100}
+
+  add_note:
+    action: confirm
+    dry_run: {arg: dry_run}
+    args:
+      customer_id: {min: 1, max: 9999}
+      text: {max_length: 500}
+
+  # Never reachable by the agent.
+  delete_customer: {action: deny}
+  transfer_funds: {action: deny}

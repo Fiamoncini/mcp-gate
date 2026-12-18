@@ -5,14 +5,15 @@ from __future__ import annotations
 import copy
 from contextlib import asynccontextmanager
 
-import mcp_gate_demo.crm_server as crm
 import pytest
 from mcp import Client
+from mcp_types import ElicitResult
+
+import mcp_gate_demo.crm_server as crm
 from mcp_gate.audit import AuditLog
 from mcp_gate.confirm import TokenStore
 from mcp_gate.policy import parse_policy
 from mcp_gate.proxy import ClientDownstream, GateProxy, build_server
-from mcp_types import ElicitResult
 
 
 @pytest.fixture(autouse=True)

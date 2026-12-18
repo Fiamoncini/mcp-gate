@@ -1,0 +1,4 @@
+# The test files build their fake secrets at run time, so nothing needs allow-listing there.
+# This file only extends the default ruleset.
+[extend]
+useDefault = true

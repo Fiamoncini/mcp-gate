@@ -124,3 +124,9 @@ def test_omitted_argument_skips_its_rule_unless_required():
     assert check_arguments(r, {}) is None
     r = rule(args={"amount": {"max": 100, "required": True}})
     assert "missing" in check_arguments(r, {})
+
+
+def test_huge_integers_are_refused_not_crashing():
+    r = rule(args={"amount": {"min": 0, "max": 100}})
+    assert check_arguments(r, {"amount": 10**400})
+    assert check_arguments(rule(), {"x": [10**5000]})

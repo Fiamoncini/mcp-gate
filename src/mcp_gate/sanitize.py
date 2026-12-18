@@ -22,22 +22,31 @@ _SECRET_PATTERNS = [
     # A header with no END line masks to the end of the text: a cut-off key is still a key,
     # and matching to the end keeps the scan linear when there are many headers.
     re.compile(
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S
+        r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?"
+        r"(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)",
+        re.S,
     ),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}+\b"),
-    re.compile(rf"(?<![{_TOKEN}])sk-(?:ant-)?[{_TOKEN}]{{20,}}+"),
-    re.compile(r"(?<![A-Za-z0-9\-])xox[abprs]-[A-Za-z0-9\-]{10,}+"),
-    re.compile(rf"(?<![{_TOKEN}])eyJ[{_TOKEN}]{{8,}}+\.eyJ[{_TOKEN}]{{8,}}+\.[{_TOKEN}]{{8,}}+"),
+    # These two succeed as soon as the token is long enough, so a start inside a long run
+    # matches the rest of it at once. A plain word boundary is safe.
+    re.compile(rf"\bsk-(?:ant-)?[{_TOKEN}]{{20,}}+"),
+    re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}+"),
+    # A JWT header can start anywhere in a run like eyJ-eyJ-eyJ-..., and each start would
+    # scan the run looking for a dot. Capping the header at 512 characters bounds that.
+    re.compile(rf"\beyJ[{_TOKEN}]{{8,512}}+\.eyJ[{_TOKEN}]{{8,}}+\.[{_TOKEN}]{{8,}}+"),
     re.compile(r"(?i)\bbearer\s++[A-Za-z0-9._~+/=\-]{16,}+"),
+    re.compile(r"(?i)\bbasic\s++[A-Za-z0-9+/]{8,}+=*+"),
 ]
 # key=value or key: value. The pattern finds any pair, and the code below decides whether
 # the key name suggests a secret. A single regex with the keyword in the middle of the
 # key ([...]*password[...]*) backtracks quadratically on long runs of key characters.
-_PAIR = re.compile(
-    rf"(?<![{_TOKEN}])([{_TOKEN}]++)([\"']?\s*+[:=]\s*+)(\"[^\"]*+\"|'[^']*+'|[^\s,;&]++)"
+_PAIR = re.compile(rf"(?<![{_TOKEN}])([{_TOKEN}]++)([\"']?\s*+[:=]\s*+)")
+_VALUE = re.compile(r"\"[^\"]*+\"|'[^']*+'|[^\s,;&]++")
+_SECRET_KEY = re.compile(
+    r"(?i)(password|passwd|pwd|passphrase|secret|token|api[_\-]?key|access[_\-]?key"
+    r"|private[_\-]?key|authorization|credential|cookie)"
 )
-_SECRET_KEY = re.compile(r"(?i)(password|passwd|secret|token|api[_\-]?key|authorization|credential)")
 
 
 def _mask_pairs(text: str) -> str:
@@ -47,10 +56,13 @@ def _mask_pairs(text: str) -> str:
         m = _PAIR.search(text, pos)
         if m is None:
             break
-        if _SECRET_KEY.search(m.group(1)):
-            out.append(text[last : m.start(3)])
+        # The value is matched only for a secret key. Matching it for every pair would
+        # rescan the rest of the text from each '=' in a=a=a=..., which is quadratic.
+        value = _VALUE.match(text, m.end(2)) if _SECRET_KEY.search(m.group(1)) else None
+        if value:
+            out.append(text[last : value.start()])
             out.append(REDACTED)
-            last = pos = m.end()
+            last = pos = value.end()
         else:
             pos = m.end(2)  # the value may itself start a pair: user=password=x
     out.append(text[last:])
@@ -76,19 +88,29 @@ def mask_value(value: Any) -> Any:
     return value
 
 
+# Characters that render as nothing or as plain space, so two different values look alike.
+_INVISIBLE = {"\u115f", "\u1160", "\u2800", "\u3164", "\uffa0"}
+
+
 def safe_for_terminal(text: str) -> str:
     """Make text safe to print or show to a person who must judge it.
 
     Control characters (C0, DEL, C1, which includes ESC and CSI) can move the cursor, erase
     lines or rewrite what was printed. Format characters (bidi overrides, zero width) can
-    reorder or hide text. Each one is shown as a visible \\uXXXX escape instead. Newline and
+    reorder or hide text. Combining marks, non-breaking and other odd spaces, and glyphs
+    that render blank can make two values look the same. Each one is shown as a visible
+    \\uXXXX escape instead. Newline and
     tab are kept. Inside a JSON string the result is still valid JSON for the same value.
     """
     out = []
     for ch in text:
         if ch in "\n\t":
             out.append(ch)
-        elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+        elif (
+            unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Mn", "Me")
+            or (unicodedata.category(ch) == "Zs" and ch != " ")
+            or ch in _INVISIBLE
+        ):
             out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
         else:
             out.append(ch)
@@ -137,3 +159,16 @@ class Marker:
             body = _WHITESPACE.sub(char, body.strip())
             note += f" Whitespace in the data is replaced by the character '{char}'."
         return f"{note}\n<<<DATA {nonce}>>>\n{body}\n<<<END DATA {nonce}>>>"
+
+
+def non_ascii_note(text: str, limit: int = 12) -> str | None:
+    """Name the non-ASCII letters in text, so a look-alike (Cyrillic 'a' in 'paypal') shows."""
+    seen: list[str] = []
+    for ch in text:
+        if ord(ch) > 127 and ch not in seen:
+            seen.append(ch)
+    if not seen:
+        return None
+    named = ", ".join(f"U+{ord(c):04X} {unicodedata.name(c, 'unnamed')}" for c in seen[:limit])
+    more = f" and {len(seen) - limit} more" if len(seen) > limit else ""
+    return f"Note: the arguments contain non-ASCII characters: {named}{more}."

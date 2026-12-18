@@ -83,3 +83,11 @@ async def test_f01_mrtr_state_from_another_gate_process_is_refused(tmp_path):
     async with gate_client(tmp_path / "b") as (c2, *_):
         r = await _answer(c2, first.request_state)
         assert r.is_error and email() == "carla.souza@mail.example"
+
+
+async def test_f01_mrtr_garbage_state_is_a_clean_refusal(tmp_path):
+    async with gate_client(tmp_path) as (c, *_):
+        for state in ["a.1.\u00e9", "x.y.z", "....", "a" * 5000]:
+            r = await _answer(c, state)
+            assert r.is_error and email() == "carla.souza@mail.example"
+

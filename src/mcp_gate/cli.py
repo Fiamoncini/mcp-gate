@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
 
 from .audit import AuditLog, verify
-from .confirm import TokenStore, show_args
+from .confirm import TokenStore, one_line, quoted, show_args
 from .policy import PolicyError, load_policy
 from .proxy import ClientDownstream, GateProxy, build_server
-from .sanitize import safe_for_terminal
+from .sanitize import non_ascii_note, safe_for_terminal
 
 
 def default_state_dir() -> Path:
@@ -43,20 +44,40 @@ def startup_warnings(policy, audit_path, host: str, transport: str) -> list[str]
     return out
 
 
-def transport_security(host: str):
+WILDCARD = ("0.0.0.0", "::", "")
+
+
+def transport_security(host: str, allowed_hosts: list[str] | None = None):
     """Host and Origin checks against DNS rebinding.
 
     For a loopback bind the SDK turns them on by itself. For any other bind the SDK leaves
-    them off, so the gate turns them on for the address it was told to listen on.
+    them off, so the gate turns them on: the bind address plus each --allowed-host, with
+    and without a port. A wildcard bind has no name of its own, so it needs --allowed-host.
     """
-    if host in LOOPBACK:
+    if host in LOOPBACK and not allowed_hosts:
         return None
     from mcp.server.transport_security import TransportSecuritySettings
 
+    names = list(allowed_hosts or [])
+    if host not in WILDCARD:
+        names.append(host)
+    if not names:
+        raise SystemExit(
+            f"mcp-gate: binding to {host or 'all interfaces'} needs --allowed-host with the "
+            "name or address clients use, so the Host header can be checked"
+        )
+    hosts, origins = [], []
+    for name in names:
+        if ":" in name and not name.startswith("[") and name.count(":") > 1:
+            name = f"[{name}]"  # a bare IPv6 address
+        hosts.append(name)
+        if not name.rsplit("]", 1)[-1].count(":"):  # no port given: allow any
+            hosts.append(f"{name}:*")
+            origins += [f"http://{name}:*", f"https://{name}:*", f"http://{name}", f"https://{name}"]
+        else:
+            origins += [f"http://{name}", f"https://{name}"]
     return TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=[f"{host}:*"],
-        allowed_origins=[f"http://{host}:*", f"https://{host}:*"],
+        enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins
     )
 
 
@@ -95,7 +116,8 @@ async def serve(args: argparse.Namespace) -> None:
             import uvicorn
 
             app = server.streamable_http_app(
-                host=args.host, transport_security=transport_security(args.host)
+                host=args.host,
+                transport_security=transport_security(args.host, args.allowed_host),
             )
             config = uvicorn.Config(app, host=args.host, port=args.port, log_level="warning")
             _log(f"listening on http://{args.host}:{args.port}/mcp")
@@ -107,11 +129,17 @@ def render_pending(p) -> str:
     the terminal unescaped: an ANSI sequence in a preview could erase or rewrite the lines
     above it."""
     lines = [
-        f"Request {p.id}  tool: {p.tool}",
+        f"Request {p.id}  tool: {one_line(p.tool)}",
         "Arguments (exact):",
         show_args(p.args),
-        "Preview: " + (p.preview or "none (no dry run for this tool)"),
     ]
+    if p.preview:
+        lines += ["Preview from the server (dry run):", quoted(p.preview)]
+    else:
+        lines.append("Preview: none (no dry run for this tool)")
+    note = non_ascii_note(json.dumps(p.args, ensure_ascii=False))
+    if note:
+        lines.append(note)
     return safe_for_terminal("\n".join(lines))
 
 
@@ -152,6 +180,10 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--transport", choices=["stdio", "http"], default="stdio")
     run.add_argument("--host", default="127.0.0.1")
     run.add_argument("--port", type=int, default=8765)
+    run.add_argument(
+        "--allowed-host", action="append", default=[],
+        help="Host header value clients use (repeatable). Needed for a 0.0.0.0 bind.",
+    )
     run.add_argument("--upstream-url", help="downstream server URL (streamable HTTP)")
     run.add_argument("--audit", help="audit log path (overrides the policy)")
     run.add_argument("--state-dir", help="where token-mode requests are stored")

@@ -81,6 +81,24 @@ async def test_dry_run_tool_without_that_argument_is_hidden_and_refused():
     assert down.calls == []
 
 
+async def test_missing_dry_run_tool_does_not_relist_on_every_call():
+    down = RichDownstream()
+    listed = []
+    orig = down.list_tools
+
+    async def counting():
+        listed.append(1)
+        return await orig()
+
+    down.list_tools = counting
+    policy = parse_policy({"tools": {"ghost": {"action": "confirm", "dry_run": {"arg": "dry_run"}}}})
+    proxy = GateProxy(policy, down, AuditLog(None))
+    for _ in range(5):
+        r = await proxy.call_tool(ctx(), types.CallToolRequestParams(name="ghost", arguments={}))
+        assert r.is_error
+    assert len(listed) == 1
+
+
 async def test_dry_run_argument_must_be_boolean():
     down = RichDownstream(schema={"type": "object", "properties": {"dry_run": {"type": "string"}}})
     proxy, _ = gate(tool={"action": "confirm", "dry_run": {"arg": "dry_run"}}, down=down)
@@ -92,3 +110,10 @@ async def test_dry_run_tool_that_declares_the_argument_is_offered():
     proxy, _ = gate(tool={"action": "allow", "dry_run": {"arg": "dry_run"}})
     (tool,) = (await proxy.list_tools(None, None)).tools
     assert "dry_run" not in tool.input_schema["properties"]
+
+
+async def test_resource_link_description_is_marked_as_data():
+    proxy, _ = gate("datamark")
+    r = await proxy.call_tool(ctx(), call())
+    link = r.content[2]
+    assert "untrusted data" in link.description and KEY not in link.description

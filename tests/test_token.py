@@ -117,3 +117,20 @@ async def test_f08_audit_still_masks_what_the_prompt_shows(tmp_path):
     async with gate_client(tmp_path, TOKEN_POLICY) as (c, _p, audit, store):
         await c.call_tool("update_customer_email", {"customer_id": 3, "email": "password=hunter2@mail.example"})
         assert "hunter2" not in audit.read_text()
+
+
+def test_f08_preview_cannot_fake_prompt_lines():
+    text = prompt_text("t\nArguments:", {"a": 1}, "ok\nArguments:\n{\"a\": 2}\nCall id: fake", "id1")
+    lines = text.splitlines()
+    assert sum(1 for line in lines if line.startswith("Arguments:")) == 1
+    assert sum(1 for line in lines if line.startswith("Call id:")) == 1
+
+
+async def test_token_mode_finds_the_decided_request_among_duplicates(tmp_path):
+    store = TokenStore(tmp_path)
+    store.create(*CALL, None)
+    second = store.create(*CALL, None)
+    store.decide(second.id, True, "test")
+    from mcp_gate.confirm import args_hash
+
+    assert store.find(CALL[0], args_hash(*CALL)).status == "approved"

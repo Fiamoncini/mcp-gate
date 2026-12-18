@@ -132,3 +132,22 @@ def test_f09_a_huge_refused_argument_is_logged_quickly_and_briefly(tmp_path):
     assert time.perf_counter() - t0 < 1.0
     rec = json.loads(p.read_text())
     assert rec["args"]["body"].startswith("[OMITTED: 10000000 characters")
+
+
+def test_audit_never_raises_anything_but_audit_error(tmp_path):
+    from mcp_gate.audit import AuditError
+
+    log = AuditLog(tmp_path / "a.jsonl")
+    try:
+        log.record(tool="t", args={"n": 10**5000}, decision="deny", reason="x" * 10_000)
+    except AuditError:
+        pass
+    rec = json.loads((tmp_path / "a.jsonl").read_text().splitlines()[-1])
+    assert len(rec["reason"]) <= 1_000
+
+
+def test_verify_reports_unreadable_files(tmp_path):
+    p = tmp_path / "a.jsonl"
+    p.write_bytes(b"\xff\xfe\x00garbage")
+    assert verify(p)[0] is False
+    assert verify(tmp_path / "missing.jsonl")[0] is False

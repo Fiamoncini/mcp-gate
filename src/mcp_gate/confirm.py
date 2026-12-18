@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .sanitize import safe_for_terminal
+from .sanitize import non_ascii_note, safe_for_terminal
 
 
 def canonical_args(args: dict[str, Any]) -> str:
@@ -38,17 +38,31 @@ def show_args(args: dict[str, Any]) -> str:
     return safe_for_terminal(json.dumps(args, indent=2, ensure_ascii=False, sort_keys=True))
 
 
+def one_line(text: str) -> str:
+    """For values that must stay on their line, like a tool name."""
+    return safe_for_terminal(text).replace("\n", "\\n").replace("\t", "\\t")
+
+
+def quoted(text: str) -> str:
+    """Server text, indented under a bar so it cannot pass for a line of the prompt."""
+    return "\n".join(f"  | {line}" for line in safe_for_terminal(text).split("\n"))
+
+
 def prompt_text(tool: str, args: dict[str, Any], preview: str | None, call_id: str) -> str:
+    shown = show_args(args)
     lines = [
         "mcp-gate: an AI agent wants to run a write tool.",
-        f"Tool: {safe_for_terminal(tool)}",
-        f"Arguments:\n{show_args(args)}",
+        f"Tool: {one_line(tool)}",
+        f"Arguments:\n{shown}",
     ]
     if preview:
-        lines.append(f"Preview from the server (dry run):\n{safe_for_terminal(preview[:1500])}")
+        lines.append(f"Preview from the server (dry run):\n{quoted(preview[:1500])}")
     else:
         lines.append("Preview: none (this tool has no dry run)")
     lines.append(f"Call id: {call_id}")
+    note = non_ascii_note(json.dumps(args, ensure_ascii=False))
+    if note:
+        lines.append(note)
     return "\n".join(lines)
 
 
@@ -71,7 +85,7 @@ def elicitation_says_yes(action: str, content: dict[str, Any] | None) -> bool:
 
     A client that accepts without showing anything returns no content, which is a no.
     """
-    return action == "accept" and bool(content) and content.get("approve") is True
+    return action == "accept" and isinstance(content, dict) and content.get("approve") is True
 
 
 # --- mrtr mode (2026-07-28 input_required) -------------------------------------------
@@ -124,7 +138,8 @@ class MrtrApprovals:
             expires = int(exp_s)
         except ValueError:
             return "no valid approval request for this call"
-        if not hmac.compare_digest(mac, self._mac(nonce, tool, ahash, expires)):
+        expected = self._mac(nonce, tool, ahash, expires).encode()
+        if not hmac.compare_digest(mac.encode("utf-8", "replace"), expected):
             entry = self._open.pop(nonce, None)
             return "the call changed after approval" if entry else "no valid approval request for this call"
         entry = self._open.pop(nonce, None)
@@ -187,15 +202,19 @@ class TokenStore:
         os.replace(tmp, self._path(p.id))
 
     def find(self, tool: str, ahash: str) -> Pending | None:
+        """A decided request wins over one still pending, if there are several."""
         now = time.time()
+        waiting = None
         for path in self.dir.glob("*.json"):
             p = self._load(path)
             if p and p.tool == tool and p.args_hash == ahash:
                 if p.expires < now:
                     path.unlink(missing_ok=True)
                     continue
-                return p
-        return None
+                if p.status != "pending":
+                    return p
+                waiting = waiting or p
+        return waiting
 
     def count(self) -> int:
         """Requests that still occupy a slot (pending or decided, not yet used or expired)."""

@@ -124,7 +124,8 @@ class GateProxy:
         if name not in self._dry_run_problem:
             await self._fetch_tools()
         if name not in self._dry_run_problem:
-            return f"the server does not list a tool named '{name}'"
+            # Remember it, so repeated calls do not each cost a tools/list on the server.
+            self._dry_run_problem[name] = f"the server does not list a tool named '{name}'"
         return self._dry_run_problem[name]
 
     def _present(self, tool: types.Tool, rule: ToolRule) -> types.Tool:
@@ -388,7 +389,7 @@ class GateProxy:
                 tool=name, args=args, decision="forward", reason=decision,
                 approved_by=approved_by, call_id=call_id,
             )
-        except AuditError as exc:
+        except Exception as exc:  # noqa: BLE001 - any failure to log means do not forward
             for key, _limit in limits:
                 self.limiter.release(key)
             print(f"mcp-gate: {exc}", file=sys.stderr, flush=True)
@@ -427,10 +428,10 @@ class GateProxy:
                 )
                 blocks.append(block.model_copy(update={"resource": inner}))
             elif isinstance(block, types.ResourceLink):
-                fields = ("name", "title", "description")
-                blocks.append(block.model_copy(
-                    update={f: mask(getattr(block, f)) for f in fields if getattr(block, f)}
-                ))
+                update = {f: mask(getattr(block, f)) for f in ("name", "title") if getattr(block, f)}
+                if block.description:  # free text the model reads, so marked like any output
+                    update["description"] = self.marker.wrap(name, mask(block.description))
+                blocks.append(block.model_copy(update=update))
             else:
                 # Images, audio and binary resources pass through untouched: the gate does
                 # not read them. See DESIGN.md, section 8.

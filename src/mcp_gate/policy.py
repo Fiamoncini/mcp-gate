@@ -36,9 +36,14 @@ def _same_value(value: Any, allowed: Any) -> bool:
     return _kind(value) == _kind(allowed) and value == allowed
 
 
+MAX_INT = 2**63  # larger integers break JSON encoding (4300 digit limit) and float conversion
+
+
 def _has_non_finite(value: Any) -> bool:
     if isinstance(value, float):
         return not math.isfinite(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return abs(value) >= MAX_INT
     if isinstance(value, dict):
         return any(_has_non_finite(v) for v in value.values())
     if isinstance(value, list | tuple):
@@ -68,7 +73,7 @@ class ArgRule:
             # bool is a subclass of int in Python. Refuse it as a number.
             if isinstance(value, bool) or not isinstance(value, int | float):
                 return f"argument '{name}' must be a number"
-            if not math.isfinite(value):
+            if isinstance(value, float) and not math.isfinite(value):
                 return f"argument '{name}' must be a finite number"
             if self.min is not None and value < self.min:
                 return f"argument '{name}' is below the minimum {self.min}"
@@ -282,7 +287,7 @@ def check_arguments(rule: ToolRule, arguments: dict[str, Any]) -> str | None:
     # with everything, so it would slip through any range check written as "not below min".
     for name, value in arguments.items():
         if _has_non_finite(value):
-            return f"argument '{name}' contains NaN or Infinity"
+            return f"argument '{name}' contains NaN, Infinity or an integer out of range"
     if rule.args is None:
         return None
     for name, arg_rule in rule.args.items():

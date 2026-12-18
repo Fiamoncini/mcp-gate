@@ -25,6 +25,7 @@ def _lines(text: str) -> list[str]:
 
 MAX_ARG_CHARS = 65_536  # a longer string argument is summarised, not stored or scanned
 MAX_TEXT_CHARS = 2_000  # preview, before, after
+MAX_REASON_CHARS = 1_000
 
 
 def _bounded(value: Any) -> Any:
@@ -32,6 +33,8 @@ def _bounded(value: Any) -> Any:
     if isinstance(value, str) and len(value) > MAX_ARG_CHARS:
         digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:16]
         return f"[OMITTED: {len(value)} characters, sha256 {digest}]"
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 63:
+        return f"[OMITTED: integer of {value.bit_length()} bits]"  # str() fails past 4300 digits
     if isinstance(value, dict):
         return {k: _bounded(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
@@ -88,10 +91,10 @@ class AuditLog:
         rec: dict[str, Any] = {
             "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
             "id": call_id or uuid.uuid4().hex[:12],
-            "tool": tool,
+            "tool": str(tool)[:MAX_REASON_CHARS],
             "args": mask_value(_bounded(args)),
             "decision": decision,
-            "reason": reason,
+            "reason": mask_text(str(reason)[:MAX_REASON_CHARS]),
             "approved_by": approved_by,
         }
         for key, value in (("preview", preview), ("before", before), ("after", after)):
@@ -104,7 +107,10 @@ class AuditLog:
         with self._lock:
             rec["prev"] = self._last
             # ASCII only: every line separator a reader might honour is escaped.
-            line = json.dumps(rec, ensure_ascii=True, sort_keys=True)
+            try:
+                line = json.dumps(rec, ensure_ascii=True, sort_keys=True, default=repr)
+            except (ValueError, TypeError, RecursionError) as exc:
+                raise AuditError(f"cannot encode the audit record: {type(exc).__name__}") from exc
             if self.path:
                 try:
                     with self.path.open("a", encoding="utf-8", newline="\n") as fh:
@@ -124,10 +130,14 @@ def verify(path: str | Path) -> tuple[bool, int, str]:
     """Check the hash chain. Returns (ok, lines_checked, message)."""
     prev = "0" * 64
     count = 0
-    for n, line in enumerate(_lines(Path(path).read_text(encoding="utf-8")), start=1):
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return False, 0, f"cannot read the file: {type(exc).__name__}"
+    for n, line in enumerate(_lines(text), start=1):
         try:
             rec = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             return False, count, f"line {n} is not valid JSON"
         if not isinstance(rec, dict) or rec.get("prev") != prev:
             return False, count, f"chain broken at line {n}"

@@ -114,3 +114,30 @@ def test_f09_secret_after_a_plain_pair_is_still_masked():
     assert "hunter2" not in mask_text("a=1&password=hunter2&b=2")
     assert mask_text("a=1&password=hunter2&b=2") == "a=1&password=[REDACTED]&b=2"
     assert "s3cr3t" not in mask_text("x-api-key: s3cr3t")
+
+
+@pytest.mark.parametrize("text", ["a=" * 100_000, "a:" * 100_000, "a=b " * 50_000])
+def test_f09_plain_pairs_are_linear_too(text):
+    t0 = time.perf_counter()
+    mask_text(text)
+    assert time.perf_counter() - t0 < 0.5
+
+
+def test_f09_masking_kept_or_gained_coverage():
+    sk = "sk-" + "a1b2c3d4e5" * 3
+    jwt = ".".join(["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0", "abcdefghijk123"])
+    assert sk not in mask_text(f"key-{sk}")
+    assert jwt not in mask_text(f"x-{jwt}")
+    assert "dXNlcjpwYXNzd29yZA" not in mask_text("Authorization: Basic dXNlcjpwYXNzd29yZA==")
+    pgp = "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\nabc\n-----END PGP PRIVATE KEY BLOCK-----"
+    assert mask_text(f"k {pgp} end") == "k [REDACTED] end"
+    for key in ("pwd", "passphrase", "private_key", "aws_access_key", "cookie"):
+        assert "s3cr3t" not in mask_text(f"{key}=s3cr3t"), key
+
+
+def test_f08_terminal_text_flags_lookalike_and_blank_characters():
+    from mcp_gate.confirm import prompt_text
+
+    text = prompt_text("t", {"to": "p\u0430ypal@mail.example", "x": "a\u3164b\u00a0c\u0301"}, None, "id")
+    assert "\u3164" not in text and "\u00a0" not in text and "\u0301" not in text
+    assert "CYRILLIC SMALL LETTER A" in text  # named, so the approver notices

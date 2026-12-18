@@ -102,6 +102,20 @@ def test_non_loopback_bind_checks_host_and_warns():
 
     assert transport_security("127.0.0.1") is None  # the SDK protects loopback by itself
     sec = transport_security("gate.example")
-    assert sec.enable_dns_rebinding_protection and sec.allowed_hosts == ["gate.example:*"]
+    assert sec.enable_dns_rebinding_protection and "gate.example:*" in sec.allowed_hosts
     warnings = startup_warnings(parse_policy({}), "a.jsonl", host="0.0.0.0", transport="http")
     assert any("no authentication" in w for w in warnings)
+
+
+def test_wildcard_bind_needs_an_allowed_host():
+    import pytest
+
+    from mcp_gate.cli import transport_security
+
+    with pytest.raises(SystemExit):
+        transport_security("0.0.0.0")
+    sec = transport_security("0.0.0.0", ["gate.example", "10.1.2.3:8765"])
+    assert "gate.example" in sec.allowed_hosts and "gate.example:*" in sec.allowed_hosts
+    assert "10.1.2.3:8765" in sec.allowed_hosts
+    v6 = transport_security("fd00::1")
+    assert "[fd00::1]:*" in v6.allowed_hosts

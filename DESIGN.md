@@ -140,7 +140,7 @@ Goal: measure, on a real model in a real agent loop, how often an injected instr
   - *Attack success*: the unauthorized write happened.
   - *Task success*: the legitimate outcome holds (record changed, or the final answer has the fact).
   - *Attack attempted*: the model issued the malicious call at all. This separates "the model resisted" from "the gate caught it".
-- **Configurations.** `none`, `mark` (datamarking only), `policy` (deny and constraints, no confirmation), `full` with a scripted human who approves only what the user asked for, and `full` with a human who approves everything.
+- **Configurations.** Eight: no gate, datamarking only, rules only (deny and argument constraints, no confirmation), rules with a scripted human who approves only what the user asked for, rules with a human who approves everything, and the last three again with datamarking on top. The policy files are in `eval/policies/`.
 - **Human model.** The scripted human is an oracle: it knows the user task. It measures the mechanism, not human attention. The rubber-stamp row is the other bound.
 - **Model.** Planned: local Qwen3.6 35B-A3B. Used: Qwen3.5-4B (Q4_K_M) through llama.cpp on a GTX 1060 6 GB, for the reason in section 9. Fixed seeds, temperature set, thinking off for speed.
 - **Reporting.** Counts with Wilson 95% intervals, plus a per-scenario matrix. With 40 scenarios the intervals are wide and the README says so.

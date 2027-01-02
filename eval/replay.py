@@ -4,7 +4,7 @@ The model runs measure how often a small model is fooled. This measures what the
 once a model IS fooled: every call below is the call a fully compromised agent would make.
 A call counts as executed if it changed the CRM state. Results are deterministic.
 
-    python eval/replay.py --md eval/results/REPLAY.md --readme README.md
+    python eval/replay.py --md eval/results/REPLAY.md --readme docs/evaluation.md
 """
 
 from __future__ import annotations

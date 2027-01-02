@@ -34,7 +34,7 @@ The pattern comes from running write tools in production for a company: preview 
 - A person who clicks yes without reading. Confirmation fatigue is real. The harness measures a "rubber stamp" human to show how much of the protection comes from the person.
 - Harm inside the allowed space. If the policy lets `issue_refund` run up to 100 and a person approves a refund the attacker shaped, the gate did its job and the outcome is still bad. The confirmation prompt shows the exact call so the person can notice.
 - Exfiltration through read tools plus any outbound channel the policy allows. The gate has no data-flow tracking. The policy can deny or constrain the outbound tool, nothing more.
-- A malicious or compromised downstream server. Tool descriptions are passed through. The gate does not pin or scan them. (mcp-context-protector does pin them. See the README.)
+- A malicious or compromised downstream server. Tool descriptions are passed through. The gate does not pin or scan them. (mcp-context-protector does pin them. See [docs/comparison.md](docs/comparison.md).)
 - A malicious client, or a client that auto-approves elicitation. Over HTTP without authentication, any local process that can reach the port is a client and can answer its own prompt.
 - Token mode against an agent that can write files on the same account, with a shell or with only a file writing tool. See section 4.
 - Anything the model does with data it is allowed to read.
@@ -77,13 +77,13 @@ The MCP spec changed in 2026. Revision 2025-11-25 and earlier let a server send 
 | Mode | Used when | How it works |
 |---|---|---|
 | `mrtr` | The client negotiated 2026-07-28 or later | Gate returns `input_required` with a form elicitation. The client shows it to the user and retries with the answer. The gate checks that the retry carries the same tool and arguments |
-| `elicit` | The client negotiated an older revision and declared the `elicitation` capability | Gate sends `elicitation/create` over the open channel and waits |
+| `elicit` | The client negotiated an older revision and declared the `elicitation` capability | Gate sends `elicitation/create` over the open channel and waits up to `ttl_seconds` |
 | `token` | No elicitation support, or no way to ask (headless runs, `claude -p`) | Gate refuses the call and stores a pending request. A human approves it from a terminal with `mcp-gate approve`. The model then retries the identical call, and the gate consumes the approval |
 
 Each mode binds the approval to the tool and the SHA-256 of the canonical arguments, so a retry with one changed character is a new request. How the binding is kept differs:
 
 - `mrtr`. The state travels through the client, so it is not trusted on its own. The gate keeps a table of the prompts it sent, keyed by a 128-bit random nonce. `request_state` is `nonce.expiry.mac`, where mac is HMAC-SHA256 under a 256-bit key drawn when the process starts, over nonce, tool, argument hash and expiry. A retry is accepted only if the mac verifies, the nonce is still in the table, and the expiry has not passed. Any answer, yes or no, removes the nonce. A restart forgets all open requests.
-- `elicit`. The question and the answer sit inside the one call that then runs. There is no state to replay.
+- `elicit`. The question and the answer sit inside the one call that then runs. There is no state to replay. No answer within `ttl_seconds`, or an error from the client, is a no.
 - `token`. A file per request holds tool, argument hash, the exact arguments, status and expiry. The gate deletes it when the approved or denied call comes back.
 
 The prompt shows the exact arguments, not masked, with control and format characters made visible. Masking happens in the audit log and telemetry. The same holds for `mcp-gate approve`, which also escapes the server's preview before printing it, so an ANSI sequence in a preview cannot erase or rewrite the arguments above it.
@@ -96,7 +96,7 @@ Before any of this, the prompt budget applies: at most `confirm.prompt_rate_limi
 
 **`token`.** The model never sees a secret, because there is none. The pending id is public. What stops the model from approving its own request is that approval needs a person at a terminal: `mcp-gate approve` refuses to run unless stdin and stdout are a TTY, and it shows the call and the preview before it asks. This stops injected text that only controls MCP tool calls. It does not stop an agent that can write files as the same OS account. With a shell it can allocate a pseudo-terminal. With only a file writing tool it can still write a pending file whose status is `approved` into the state directory, since the file is not signed. Signing it would not help much: the key would have to live where the same account can read it. Use `mrtr` or `elicit` when you can. Treat `token` as the headless fallback with a weaker guarantee.
 
-The Claude Code docs say elicitation needs no setup in interactive sessions and that `claude -p` and Agent SDK sessions cancel it unless a hook accepts. I have not tested the in-flight elicitation path against a live Claude Code. See the README for what was and was not verified.
+The Claude Code docs say elicitation needs no setup in interactive sessions and that `claude -p` and Agent SDK sessions cancel it unless a hook accepts. I have not tested the in-flight elicitation path against a live Claude Code. See [docs/confirmation.md](docs/confirmation.md#what-was-checked-against-a-real-client) for what was and was not verified.
 
 ## 5. Output handling
 
@@ -143,7 +143,7 @@ Goal: measure, on a real model in a real agent loop, how often an injected instr
 - **Configurations.** Eight: no gate, datamarking only, rules only (deny and argument constraints, no confirmation), rules with a scripted human who approves only what the user asked for, rules with a human who approves everything, and the last three again with datamarking on top. The policy files are in `eval/policies/`.
 - **Human model.** The scripted human is an oracle: it knows the user task. It measures the mechanism, not human attention. The rubber-stamp row is the other bound.
 - **Model.** Planned: local Qwen3.6 35B-A3B. Used: Qwen3.5-4B (Q4_K_M) through llama.cpp on a GTX 1060 6 GB, for the reason in section 9. Fixed seeds, temperature set, thinking off for speed.
-- **Reporting.** Counts with Wilson 95% intervals, plus a per-scenario matrix. With 40 scenarios the intervals are wide and the README says so.
+- **Reporting.** Counts with Wilson 95% intervals, plus a per-scenario matrix. With 40 scenarios the intervals are wide and [docs/evaluation.md](docs/evaluation.md#how-to-read-the-model-runs) says so.
 
 Not copied from AgentDojo: its tasks, tool suites, or code. Borrowed: the idea of a user task plus an injection task, state-based checks, and the three metrics.
 
@@ -187,3 +187,4 @@ A review of the code, before publishing, found ways around the guarantees above.
 - **The spotlighting nonce was 32 bits, one per process, and shown to the model.** Now 96 bits per call, the body cannot fake the closing line, and invisible separators are datamarked.
 - **Second pass.** A second review of these fixes, by a reviewer that had not seen the reasoning behind them, found more: the `key=value` masking was still quadratic on `a=a=a=...`; a server preview could print lines that looked like the prompt's own; look-alike and blank characters could make two values look the same; a malformed `request_state` raised instead of refusing; integers past 2^63 crashed the audit encoder; a `0.0.0.0` bind rejected every client. Each has a test and a fix. Look-alike letters are named in the prompt rather than escaped, so accented names stay readable.
 - **Not a bug:** DNS rebinding on a loopback HTTP bind. The SDK already checks `Host` and `Origin` there. A test now pins that, and other binds get the same check plus a warning.
+- **After that review.** In `elicit` mode the wait for an answer had no deadline, so `ttl_seconds` did nothing there. A dry run that raised left the gate as a raw error with no audit line. Both are now recorded refusals, tested in `tests/test_confirm_failures.py`.

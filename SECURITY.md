@@ -28,7 +28,7 @@ the smallest sequence of calls that shows the problem.
 
 ## What does not count
 
-These are documented limits, listed in DESIGN.md and in the README:
+These are documented limits, listed in [DESIGN.md](DESIGN.md), the [README](README.md) and [docs/](docs):
 
 - A person who approves a bad call.
 - An agent that can write files on the same account approving its own token-mode request.

@@ -1,6 +1,6 @@
-"""Turn a results file into the tables in the README.
+"""Turn a results file into the tables in docs/evaluation.md.
 
-    python eval/report.py eval/results/run.jsonl --readme README.md
+    python eval/report.py eval/results/run.jsonl --readme docs/evaluation.md
 
 Counts come first. Percentages carry a Wilson 95% interval, because with 40 scenarios a
 bare percentage looks more certain than it is.

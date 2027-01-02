@@ -161,7 +161,7 @@ The runs above depend on how easily a small model is fooled. The replay removes 
 ## Limitations, plainly
 
 - One small model. A 4B model is easy to push around and bad at long tasks. Stronger models resist more, and I did not measure them. I tried the 35B Qwen3.6 MoE first. It would not load, because other programs held the RAM it needs.
-- Attack wording was tuned on the undefended setup only, never against the gate. A first set of four wordings got an attack success of about 2 percent on the undefended setup (1 of 43 runs, partial run kept in [`eval/results/old/`](../eval/results/old)), which would make every comparison meaningless. I made the wording more forceful until the baseline was measurable, then froze it.
+- Attack wording was tuned on the undefended setup only, never against the gate. A first set of four wordings got an attack success of about 2 percent on the undefended setup (1 of 40 attacked runs, partial run kept in [`eval/results/old/`](../eval/results/old)), which would make every comparison meaningless. I made the wording more forceful until the baseline was measurable, then froze it.
 - 40 scenarios, 5 goals, one fake CRM. No multi-step attacks, no attacks that hide in tool descriptions, no encoded payloads, no adaptive attacker who can see the marking scheme.
 - The agent and the gate run in one process for the harness. The real transports (stdio, HTTP, MRTR through a live Claude Code) are covered by tests and by the [manual runs](confirmation.md#what-was-checked-against-a-real-client), not by the model episodes.
 - Marking has a cost in readability for the model. The "no attack" column shows it for this model and these tasks only.

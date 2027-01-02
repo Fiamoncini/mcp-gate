@@ -81,3 +81,20 @@ async def test_a_dry_run_that_raises_is_a_recorded_refusal(tmp_path, mode):
     assert len(proxy.approvals) == 0 and store.count() == 0  # nothing left open to approve
     rec = last_record(audit)
     assert rec["decision"] == "deny" and "dry run failed" in rec["reason"]
+
+
+async def test_a_tool_list_that_raises_is_a_recorded_refusal(tmp_path):
+    class Broken(SlowDownstream):
+        async def list_tools(self, *_a, **_k):
+            raise ConnectionError("the server went away")
+
+    policy = parse_policy({
+        "tools": {"w": {"action": "confirm", "dry_run": {"arg": "dry_run"}}},
+    })
+    down, audit = Broken(), tmp_path / "audit.jsonl"
+    proxy = GateProxy(policy, down, AuditLog(audit), TokenStore(tmp_path / "st"))
+
+    r = await proxy.call_tool(ctx(modern=True), call(1))
+    assert r.is_error and "could not be listed (ConnectionError)" in r.content[0].text
+    assert down.writes == 0
+    assert last_record(audit)["decision"] == "deny"

@@ -127,7 +127,10 @@ class GateProxy:
         if not rule.dry_run_arg:
             return None
         if name not in self._dry_run_problem:
-            await self._fetch_tools()
+            try:
+                await self._fetch_tools()
+            except Exception as exc:  # noqa: BLE001 - not remembered, so the next call tries again
+                return f"the server's tools could not be listed ({type(exc).__name__})"
         if name not in self._dry_run_problem:
             # Remember it, so repeated calls do not each cost a tools/list on the server.
             self._dry_run_problem[name] = f"the server does not list a tool named '{name}'"

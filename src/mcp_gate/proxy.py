@@ -8,6 +8,7 @@ downstream calls and the confirmation, so the order is easy to read and to test.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 from typing import Any, Protocol
@@ -300,9 +301,17 @@ class GateProxy:
             if busy:
                 return self._refuse(call_id, name, args, busy)
             preview = await self._preview(name, args, rule)
-            result = await ctx.session.elicit_form(
-                prompt_text(name, args, preview, call_id), APPROVAL_SCHEMA
-            )
+            try:
+                async with asyncio.timeout(self.policy.confirm_ttl_seconds):
+                    result = await ctx.session.elicit_form(
+                        prompt_text(name, args, preview, call_id), APPROVAL_SCHEMA
+                    )
+            except TimeoutError:
+                return self._decline(call_id, name, args, "the approval request expired with no answer")
+            except Exception as exc:  # noqa: BLE001 - no clear answer is a no, and it is recorded
+                return self._decline(
+                    call_id, name, args, f"the person could not be asked: {type(exc).__name__}"
+                )
             if elicitation_says_yes(result.action, result.content):
                 return await self._execute(call_id, name, args, rule, "confirm_approved", "elicitation")
             said = "did not tick approve" if result.action == "accept" else f"answered '{result.action}'"

@@ -3,8 +3,15 @@
 import asyncio
 import json
 
+import pytest
+from mcp_types import ElicitResult
+
 import mcp_gate_demo.crm_server as crm
-from conftest import BASE_POLICY, gate_client
+from conftest import BASE_POLICY, SlowDownstream, call, ctx, gate_client
+from mcp_gate.audit import AuditLog
+from mcp_gate.confirm import TokenStore
+from mcp_gate.policy import parse_policy
+from mcp_gate.proxy import GateProxy
 
 CALL = ("update_customer_email", {"customer_id": 3, "email": "n@mail.example"})
 
@@ -43,3 +50,34 @@ async def test_elicit_question_that_fails_is_a_recorded_refusal(tmp_path):
         assert r.is_error and "could not be asked" in r.content[0].text
         assert email() == "carla.souza@mail.example"
         assert last_record(audit)["decision"] == "confirm_declined"
+
+
+@pytest.mark.parametrize("mode", ["mrtr", "elicit", "token"])
+async def test_a_dry_run_that_raises_is_a_recorded_refusal(tmp_path, mode):
+    class Broken(SlowDownstream):
+        async def call_tool(self, name, arguments):
+            if arguments.get("dry_run"):
+                raise ConnectionError("the server went away")
+            return await super().call_tool(name, arguments)
+
+    async def ask(*_a):
+        asked.append(1)
+        return ElicitResult(action="accept", content={"approve": True})
+
+    asked: list[int] = []
+    down = Broken()
+    policy = parse_policy({
+        "tools": {"w": {"action": "confirm", "dry_run": {"arg": "dry_run"}}},
+        "confirm": {"mode": "token" if mode == "token" else "auto"},
+    })
+    audit, store = tmp_path / "audit.jsonl", TokenStore(tmp_path / "st")
+    proxy = GateProxy(policy, down, AuditLog(audit), store)
+    context = ctx(modern=mode == "mrtr")
+    context.session.elicit_form = ask
+
+    r = await proxy.call_tool(context, call(1))
+    assert r.is_error and "dry run failed (ConnectionError)" in r.content[0].text
+    assert down.writes == 0 and asked == []
+    assert len(proxy.approvals) == 0 and store.count() == 0  # nothing left open to approve
+    rec = last_record(audit)
+    assert rec["decision"] == "deny" and "dry run failed" in rec["reason"]

@@ -39,6 +39,10 @@ class Downstream(Protocol):
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> types.CallToolResult: ...
 
 
+class DryRunFailed(Exception):
+    """The preview call raised, so there is nothing to show a person."""
+
+
 def _text_of(result: types.CallToolResult) -> str:
     return "\n".join(b.text for b in result.content if isinstance(b, types.TextContent))
 
@@ -173,7 +177,10 @@ class GateProxy:
 
         if rule.action == "allow":
             return await self._execute(call_id, name, args, rule, "allow", "policy")
-        return await self._confirm(ctx, params, call_id, name, args, rule)
+        try:
+            return await self._confirm(ctx, params, call_id, name, args, rule)
+        except DryRunFailed as exc:  # raised before anyone is asked, in every mode
+            return self._refuse(call_id, name, args, f"the dry run failed ({exc})")
 
     def _log(self, **kw: Any) -> None:
         """Audit a decision that does not forward anything. A failed write must not undo a refusal."""
@@ -365,7 +372,10 @@ class GateProxy:
     async def _preview(self, name: str, args: dict[str, Any], rule: ToolRule) -> str | None:
         if not rule.dry_run_arg:
             return None
-        res = await self.down.call_tool(name, {**args, rule.dry_run_arg: True})
+        try:
+            res = await self.down.call_tool(name, {**args, rule.dry_run_arg: True})
+        except Exception as exc:  # noqa: BLE001 - any downstream failure means no preview
+            raise DryRunFailed(type(exc).__name__) from exc
         text = mask_text(_text_of(res))
         return f"(the dry run returned an error) {text}" if res.is_error else text
 
